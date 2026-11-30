@@ -4,7 +4,7 @@
 import argparse
 from pathlib import Path
 
-from common import COLUMNS, SEED, TODAY, sql_insert, sql_setval
+from common import BUSINESS_START, COLUMNS, SEED, TODAY, sql_insert, sql_setval
 from gen_customers import generate_customers
 from gen_equipment import generate_equipment
 from gen_rentals import generate_rentals
@@ -24,6 +24,11 @@ def main() -> None:
     customers = generate_customers(N_CUSTOMERS)                      # Osoba 1
     equipment = generate_equipment(N_EQUIPMENT)                      # Osoba 2
     rentals, items, payments = generate_rentals(customers, equipment, N_RENTALS)  # Osoba 3
+    if len(rentals) != N_RENTALS:
+        raise ValueError(
+            f"Wygenerowano {len(rentals)} zamiast {N_RENTALS} wypożyczeń. "
+            "Sprawdź dostępność klientów i sprzętu w wybranym okresie."
+        )
     # generate_rentals ustawia status "rented" bezpośrednio w słownikach equipment,
     # dlatego zapis do pliku jest dopiero po wygenerowaniu wszystkiego.
 
@@ -37,7 +42,8 @@ def main() -> None:
 
     parts = [
         "-- Wygenerowane przez scripts/generate_data.py, nie edytować ręcznie.\n"
-        f"-- Ziarno: {SEED}, data odniesienia: {TODAY}\n\n"
+        f"-- Ziarno: {SEED}, data odniesienia: {TODAY}\n"
+        f"-- Rozpoczęcie działalności: {BUSINESS_START}\n\n"
         "BEGIN;\n"
     ]
     for table in COLUMNS:  # kolejność zgodna z kluczami obcymi

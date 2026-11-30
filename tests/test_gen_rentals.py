@@ -10,11 +10,11 @@ from pathlib import Path
 # generatory leżą w scripts/, więc dodajemy ten folder do ścieżki importów
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from common import (COLUMNS, PAYMENT_METHODS, PAYMENT_TYPES, PENALTY_MULTIPLIER, SEED,
+from common import (BUSINESS_START, COLUMNS, PAYMENT_METHODS, PAYMENT_TYPES, PENALTY_MULTIPLIER, SEED,
                     TODAY, fake, money, rng, sql_insert)
 from gen_customers import generate_customers
 from gen_equipment import generate_equipment
-from gen_rentals import HISTORY_DAYS, generate_rentals
+from gen_rentals import generate_rentals
 
 
 def reseed():
@@ -83,11 +83,17 @@ class RentalsTests(unittest.TestCase):
 
     # ----- daty -----
 
+    def test_customers_register_during_business_lifetime(self):
+        self.assertEqual(len(self.customers), 200)
+        for customer in self.customers:
+            with self.subTest(customer_id=customer["customer_id"]):
+                self.assertGreaterEqual(customer["registration_date"], BUSINESS_START)
+                self.assertLessEqual(customer["registration_date"], TODAY)
+
     def test_dates_are_consistent(self):
-        first_day = TODAY - timedelta(days=HISTORY_DAYS)
         for r in self.rentals:
             with self.subTest(rental_id=r["rental_id"]):
-                self.assertTrue(first_day <= r["rental_date"].date() < TODAY)
+                self.assertTrue(BUSINESS_START <= r["rental_date"].date() < TODAY)
                 self.assertGreater(r["due_date"], r["rental_date"].date())
                 if r["return_date"] is not None:
                     self.assertGreaterEqual(r["return_date"], r["rental_date"])
@@ -98,6 +104,26 @@ class RentalsTests(unittest.TestCase):
             r = self.rental_by_id[it["rental_id"]]
             eq = self.equipment_by_id[it["equipment_id"]]
             self.assertLess(eq["purchase_date"], r["rental_date"].date())
+
+    def test_late_first_registration_does_not_discard_rentals(self):
+        reseed()
+        registration = TODAY - timedelta(days=3)
+        customers = [{"customer_id": 1, "registration_date": registration}]
+        equipment = [
+            {"equipment_id": i, "daily_rate": money(50), "deposit": money(300),
+             "status": "available", "purchase_date": BUSINESS_START - timedelta(days=1)}
+            for i in range(1, 101)
+        ]
+        rentals, _, _ = generate_rentals(customers, equipment, 20)
+        self.assertEqual(len(rentals), 20)
+        self.assertTrue(all(registration <= r["rental_date"].date() < TODAY for r in rentals))
+
+    def test_no_historical_period_is_reported_clearly(self):
+        customers = [{"customer_id": 1, "registration_date": TODAY}]
+        equipment = [{"equipment_id": 1, "daily_rate": money(50), "deposit": money(300),
+                      "status": "available", "purchase_date": BUSINESS_START}]
+        with self.assertRaisesRegex(ValueError, "Brak dnia przed TODAY"):
+            generate_rentals(customers, equipment, 1)
 
     def test_same_unit_is_never_rented_twice_at_once(self):
         spans = defaultdict(list)

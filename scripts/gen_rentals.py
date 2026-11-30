@@ -2,9 +2,8 @@
 
 from datetime import datetime, time, timedelta
 
-from common import PAYMENT_METHODS, PENALTY_MULTIPLIER, TODAY, money, rng
+from common import BUSINESS_START, PAYMENT_METHODS, PENALTY_MULTIPLIER, TODAY, money, rng
 
-HISTORY_DAYS = 730         
 P_CANCELLED = 0.05         
 P_ITEM_CANCELLED = 0.08     
 P_LATE = 0.20              
@@ -35,12 +34,21 @@ def _random_datetime_on(day) -> datetime:
     return datetime.combine(day, time(rng.randint(9, 18), rng.randint(0, 59)))
 
 
-def _rental_dates(n: int, equipment: list[dict]) -> list[datetime]:
-    """n posortowanych dat wypożyczeń: ostatnie HISTORY_DAYS dni przed TODAY,
-    ale nie wcześniej niż dzień po zakupie najstarszego egzemplarza."""
+def _rental_dates(
+    n: int, equipment: list[dict], customers: list[dict]
+) -> list[datetime]:
+    """Daty od otwarcia firmy, rejestracji pierwszego klienta i zakupu sprzętu.
+
+    Zakup musi nastąpić przynajmniej dzień wcześniej, a wypożyczenie przed TODAY.
+    """
+    if n <= 0:
+        return []
     first_purchase = min(eq["purchase_date"] for eq in equipment)
-    start = max(TODAY - timedelta(days=HISTORY_DAYS), first_purchase + timedelta(days=1))
+    first_registration = min(c.get("registration_date") or BUSINESS_START for c in customers)
+    start = max(BUSINESS_START, first_registration, first_purchase + timedelta(days=1))
     span = (TODAY - start).days
+    if span <= 0:
+        raise ValueError("Brak dnia przed TODAY, w którym klient i sprzęt są dostępni.")
     dates = [_random_datetime_on(start + timedelta(days=rng.randint(0, span - 1)))
              for _ in range(n)]
     return sorted(dates)
@@ -78,7 +86,7 @@ def generate_rentals(
     }
     by_id = {eq["equipment_id"]: eq for eq in equipment}
 
-    for rental_date in _rental_dates(n, equipment):
+    for rental_date in _rental_dates(n, equipment, customers):
         eligible_customers = [
             c for c in customers
             if c.get("registration_date") is None or c["registration_date"] <= rental_date.date()
