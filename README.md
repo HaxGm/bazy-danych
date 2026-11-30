@@ -1,5 +1,13 @@
 # Wypożyczalnia sprzętu elektronicznego
 
+## Okres działalności i dane testowe
+
+Firma rozpoczęła działalność 26.11.2024. Stała data odniesienia generatora to
+26.11.2026, więc historia obejmuje dwa lata. Wspólna stała `BUSINESS_START`
+w `scripts/common.py` określa najwcześniejszą datę rejestracji klienta i wypożyczenia.
+Sprzęt mógł zostać kupiony przed otwarciem firmy, ale może być wypożyczony dopiero
+od dnia następującego po zakupie i nie wcześniej niż w dniu rejestracji klienta.
+
 ## Schemat bazy danych
 
 ![Diagram ERD](docs/schema.svg)

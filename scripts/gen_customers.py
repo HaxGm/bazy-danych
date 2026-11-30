@@ -3,10 +3,9 @@
 import re
 from datetime import timedelta
 
-from common import TODAY, fake, rng
+from common import BUSINESS_START, TODAY, fake, rng
 
 BUSINESS_SHARE = 0.2          # część klientów biznesowych (z NIP)
-REGISTRATION_YEARS = 3        # rejestracje z ostatnich lat przed TODAY
 INTERNATIONAL_PREFIX_SHARE = 0.3  # część telefonów zapisanych z +48
 
 _POLISH_TO_ASCII = str.maketrans("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ", "acelnoszzACELNOSZZ")
@@ -42,9 +41,10 @@ def _email(first_name: str, last_name: str, is_business: bool, used: set[str]) -
 def generate_customers(n: int) -> list[dict]:
     """Zwraca n klientów; klucze jak w COLUMNS["customers"], customer_id = 1..n.
 
+    Rejestracje obejmują okres od BUSINESS_START do TODAY włącznie.
     Id rosną razem z registration_date (klient 1 zarejestrował się najwcześniej).
     """
-    first_day = TODAY - timedelta(days=365 * REGISTRATION_YEARS)
+    first_day = BUSINESS_START
     span_days = (TODAY - first_day).days
 
     used_emails: set[str] = set()

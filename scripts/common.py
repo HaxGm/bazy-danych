@@ -18,6 +18,9 @@ SEED = 676767
 # Stała "dzisiejsza" data, żeby dane nie zmieniały się w zależności od dnia uruchomienia.
 TODAY = date(2026, 11, 26)
 
+# Firma działa dwa lata; klienci i wypożyczenia nie mogą być wcześniejsze.
+BUSINESS_START = date(2024, 11, 26)
+
 Faker.seed(SEED)
 fake = Faker("pl_PL")
 rng = random.Random(SEED)
