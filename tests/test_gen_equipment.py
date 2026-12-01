@@ -7,8 +7,8 @@ from decimal import Decimal
 
 import pytest
 
-from common import BUSINESS_START, COLUMNS, TODAY, reset_random, sql_insert
-from gen_equipment import MIN_SERVICE_DAYS, MODEL_CATALOG, generate_equipment
+from common import COLUMNS, TODAY, reset_random, sql_insert
+from gen_equipment import MODEL_CATALOG, assign_final_statuses, generate_equipment
 
 TEXT_LIMITS = {"name": 100, "category": 50, "manufacturer": 50, "serial_number": 50}
 
@@ -26,9 +26,7 @@ def test_ids_and_serial_numbers_are_unique(rows):
 def test_rows_match_database_contract(rows):
     for row in rows:
         eid = row["equipment_id"]
-        # wycofane egzemplarze mają pomocniczy klucz z datą wycofania (spoza bazy)
-        extra = {"_retired_date"} if row["status"] == "retired" else set()
-        assert set(row) == set(COLUMNS["equipment"]) | extra, eid
+        assert set(row) == set(COLUMNS["equipment"]), eid
         for field, limit in TEXT_LIMITS.items():
             assert isinstance(row[field], str) and 0 < len(row[field]) <= limit, (eid, field)
         assert row["description"], eid
@@ -42,15 +40,7 @@ def test_rows_match_database_contract(rows):
         assert TODAY - timedelta(days=3 * 365) <= row["purchase_date"] < TODAY, eid
 
 
-def test_retired_units_have_retirement_date(rows):
-    retired = [row for row in rows if row["status"] == "retired"]
-    assert retired
-    for row in retired:
-        start = max(row["purchase_date"], BUSINESS_START) + timedelta(days=MIN_SERVICE_DAYS)
-        assert min(start, TODAY - timedelta(days=1)) <= row["_retired_date"] < TODAY
-
-
-def test_default_dataset_covers_models_categories_and_statuses(rows):
+def test_default_dataset_covers_models_and_categories(rows):
     assert Counter(row["category"] for row in rows) == {
         "laptop": 30, "camera": 30, "projector": 30, "console": 30, "drone": 30,
     }
@@ -58,9 +48,35 @@ def test_default_dataset_covers_models_categories_and_statuses(rows):
     assert len(model_counts) == len(MODEL_CATALOG) == 15
     assert set(model_counts.values()) == {10}
 
+
+def test_all_units_start_available(rows):
+    # pozostałe statusy nadają dopiero generate_rentals i assign_final_statuses
+    assert {row["status"] for row in rows} == {"available"}
+
+
+def test_final_statuses_counts(rows):
+    assign_final_statuses(rows)
+    assert Counter(row["status"] for row in rows) == {
+        "available": 138, "maintenance": 7, "retired": 5,
+    }
+
+
+def test_final_statuses_skip_rented_units(rows):
+    for row in rows[:140]:
+        row["status"] = "rented"
+    assign_final_statuses(rows)
+    # tylko 10 niewypożyczonych może trafić do serwisu (7) lub zostać wycofanych (3 zamiast 5)
+    assert Counter(row["status"] for row in rows[:140]) == {"rented": 140}
+    assert Counter(row["status"] for row in rows[140:]) == {"maintenance": 7, "retired": 3}
+
+
+@pytest.mark.parametrize("size", [0, 1, 19, 20, 30])
+def test_final_statuses_small_sizes(size):
+    rows = generate_equipment(size)
+    assign_final_statuses(rows)
     statuses = Counter(row["status"] for row in rows)
-    # status "rented" nadaje dopiero generate_rentals
-    assert statuses == {"available": 138, "maintenance": 7, "retired": 5}
+    assert statuses["maintenance"] == size // 20
+    assert statuses["retired"] == size // 30
 
 
 def test_empty_and_negative_sizes():
@@ -98,5 +114,4 @@ def test_shared_sql_writer_accepts_equipment(rows):
     assert sql.startswith("INSERT INTO equipment (")
     assert sql.count("\n  (") == 150
     assert "NULL" not in sql
-    assert "_retired_date" not in sql  # pomocniczy klucz nie trafia do bazy
     assert sql.endswith(";\n")

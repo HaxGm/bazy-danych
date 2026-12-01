@@ -6,9 +6,7 @@ from dataclasses import dataclass, field
 import pytest
 
 from common import reset_random
-from gen_customers import generate_customers
-from gen_equipment import generate_equipment
-from generate_data import N_CUSTOMERS, N_EQUIPMENT, generate_all
+from generate_data import generate_all
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +24,6 @@ class Dataset:
     rentals: list[dict]
     items: list[dict]
     payments: list[dict]
-    statuses_before: dict[int, str]  # statusy sprzętu sprzed generate_rentals
     customer_by_id: dict = field(init=False)
     equipment_by_id: dict = field(init=False)
     rental_by_id: dict = field(init=False)
@@ -52,16 +49,10 @@ def dataset() -> Dataset:
     Testy nie mogą go modyfikować, bo jest współdzielony.
     """
     data = generate_all()
-    # generate_rentals zmienia statusy sprzętu, więc statusy początkowe
-    # odtwarzamy, powtarzając pierwsze kroki generatora od tego samego ziarna.
-    reset_random()
-    generate_customers(N_CUSTOMERS)
-    statuses_before = {e["equipment_id"]: e["status"] for e in generate_equipment(N_EQUIPMENT)}
     return Dataset(
         customers=data["customers"],
         equipment=data["equipment"],
         rentals=data["rentals"],
         items=data["rental_items"],
         payments=data["payments"],
-        statuses_before=statuses_before,
     )

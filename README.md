@@ -141,8 +141,8 @@ są stałymi w `scripts/common.py`.
 | `customers` | 200 |
 | `equipment` | 150 |
 | `rentals` | 1000 |
-| `rental_items` | 1713 |
-| `payments` | 3052 |
+| `rental_items` | 1706 |
+| `payments` | 3065 |
 
 ### Klienci
 
@@ -157,19 +157,19 @@ są stałymi w `scripts/common.py`.
 - Katalog zawiera 15 rzeczywistych modeli, po 3 w kategoriach `laptop`, `camera`, `projector`,
   `console`, `drone`; każdy model ma 10 egzemplarzy. Ceny i numery seryjne (`TEST-…`) są fikcyjne.
 - Data zakupu jest losowa z trzech lat przed datą odniesienia.
-- Około 5% egzemplarzy ma status `maintenance`, a około 3% `retired`. Status `rented` mają
-  egzemplarze w otwartych wypożyczeniach, pozostałe są `available`.
-- Egzemplarz `retired` ma w generatorze datę wycofania (co najmniej 30 dni po zakupie i otwarciu
-  firmy). Nie trafia ona do bazy, bo schemat nie ma takiej kolumny. Służy tylko temu, żeby
-  wycofany sprzęt miał historię wypożyczeń zakończonych przed wycofaniem.
+- Przez całą historię wszystkie egzemplarze są w obiegu. Statusy odpowiadają stanowi na dzień
+  odniesienia i są nadawane dopiero po wygenerowaniu wypożyczeń:
+  - `rented`: egzemplarze w otwartych wypożyczeniach,
+  - `maintenance` (około 5%) i `retired` (około 3%): losowane spośród pozostałych, więc nie mają
+    otwartego wypożyczenia, a ich historia kończy się zwrotem,
+  - `available`: reszta.
 
 ### Wypożyczenia
 
 - Wypożyczenie zaczyna się w godzinach pracy (9:00–18:59) między otwarciem firmy a dniem
   przed datą odniesienia. Klient musi być już zarejestrowany, a sprzęt kupiony co najmniej dzień wcześniej.
 - Planowany czas wypożyczenia to 1–14 dni. Wypożyczenie obejmuje 1–4 egzemplarze, najczęściej jeden.
-- Ten sam egzemplarz nie może być w dwóch wypożyczeniach jednocześnie. Sprzęt w serwisie
-  lub wycofany nie trafia do otwartych wypożyczeń.
+- Ten sam egzemplarz nie może być w dwóch wypożyczeniach jednocześnie.
 - Około 5% wypożyczeń jest anulowanych: wszystkie ich pozycje są anulowane, nie mają daty zwrotu
   ani płatności. W około 8% pozostałych wypożyczeń z co najmniej dwiema pozycjami anulowana jest jedna pozycja.
 - Około 20% zwrotów jest spóźnionych o 1–10 dni; pozostałe wracają najpóźniej w dniu `due_date`.
