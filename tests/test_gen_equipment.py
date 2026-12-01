@@ -26,7 +26,12 @@ class EquipmentTests(unittest.TestCase):
         self.assertEqual(len({row["serial_number"] for row in rows}), 150)
         for row in rows:
             with self.subTest(equipment_id=row["equipment_id"]):
-                self.assertEqual(set(row), set(COLUMNS["equipment"]))
+                # wycofane egzemplarze mają pomocniczy klucz z datą wycofania (spoza bazy)
+                if row["status"] == "retired":
+                    self.assertEqual(set(row), set(COLUMNS["equipment"]) | {"_retired_date"})
+                    self.assertTrue(row["purchase_date"] <= row["_retired_date"] < TODAY)
+                else:
+                    self.assertEqual(set(row), set(COLUMNS["equipment"]))
                 for field, limit in (
                     ("name", 100), ("category", 50),
                     ("manufacturer", 50), ("serial_number", 50),

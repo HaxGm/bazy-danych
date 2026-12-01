@@ -7,6 +7,48 @@ Firma rozpoczęła działalność 26.11.2024. Stała data odniesienia generatora
 w `scripts/common.py` określa najwcześniejszą datę rejestracji klienta i wypożyczenia.
 Sprzęt mógł zostać kupiony przed otwarciem firmy, ale może być wypożyczony dopiero
 od dnia następującego po zakupie i nie wcześniej niż w dniu rejestracji klienta.
+Szczegóły w sekcji [Zasady generowania danych](#zasady-generowania-danych).
+
+## Uruchomienie
+
+Wymagania: Python 3.10 lub nowszy oraz PostgreSQL (sprawdzone na wersji 18).
+
+```bash
+# środowisko i zależności (Windows: .venv\Scripts\activate)
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# testy generatorów
+python -m unittest discover -s tests -v
+
+# ponowne wygenerowanie sql/02_data.sql (opcjonalne, plik jest w repozytorium)
+python scripts/generate_data.py
+
+# utworzenie bazy i wczytanie danych
+createdb wypozyczalnia
+psql -d wypozyczalnia -v ON_ERROR_STOP=1 -f sql/01_schema.sql
+psql -d wypozyczalnia -v ON_ERROR_STOP=1 -f sql/02_data.sql
+```
+
+- Do samego wczytania danych Python nie jest potrzebny, bo `sql/02_data.sql` jest w repozytorium.
+- `sql/01_schema.sql` najpierw usuwa istniejące tabele i typy, więc można go uruchamiać wielokrotnie.
+- Generator jest deterministyczny (stałe ziarno i data odniesienia): każde uruchomienie
+  daje identyczny plik. Po zmianie generatora trzeba wygenerować i zacommitować plik ponownie.
+
+## Struktura repozytorium
+
+| Ścieżka | Zawartość |
+| --- | --- |
+| `docs/schema.dbml`, `docs/schema.svg` | Schemat w formacie DBML i diagram ERD |
+| `sql/01_schema.sql` | Typy wyliczeniowe i tabele |
+| `sql/02_data.sql` | Wygenerowane dane (nie edytować ręcznie) |
+| `scripts/common.py` | Ziarno, daty odniesienia, kolumny tabel, zapis do SQL |
+| `scripts/gen_customers.py` | Klienci |
+| `scripts/gen_equipment.py` | Katalog modeli i egzemplarze sprzętu |
+| `scripts/gen_rentals.py` | Wypożyczenia, pozycje wypożyczeń i płatności |
+| `scripts/generate_data.py` | Uruchamia generatory i zapisuje `sql/02_data.sql` |
+| `tests/` | Testy generatorów (`unittest`) |
 
 ## Schemat bazy danych
 
@@ -86,3 +128,70 @@ Przechowuje informacje o płatnościach powiązanych z wypożyczeniami.
 | `amount` | Kwota płatności, zawsze dodatnia. Kierunek przepływu (wpłata lub zwrot) wynika z `type`. | `numeric(10,2)` | `NOT NULL`, `CHECK (amount > 0)` |
 | `method` | Sposób płatności: `cash`, `card`, `bank_transfer`, `blik`. | `payment_method` (enum) | `NOT NULL` |
 | `type` | Rodzaj płatności: `rental_fee`, `deposit`, `deposit_refund`, `penalty`. | `payment_type` (enum) | `NOT NULL` |
+
+## Zasady generowania danych
+
+Dane są fikcyjne (biblioteka Faker, lokalizacja `pl_PL`), ale spełniają reguły opisane
+w tabelach powyżej. Ziarno (`SEED = 676767`) i data odniesienia (`TODAY = 26.11.2026`)
+są stałymi w `scripts/common.py`.
+
+| Tabela | Liczba wierszy |
+| --- | ---: |
+| `customers` | 200 |
+| `equipment` | 150 |
+| `rentals` | 1000 |
+| `rental_items` | 1713 |
+| `payments` | 3052 |
+
+### Klienci
+
+- Około 20% to klienci biznesowi z poprawnym numerem NIP (z cyfrą kontrolną); pozostali mają `nip = NULL`.
+- Telefon ma 9 cyfr; około 30% numerów zapisano z prefiksem `+48`.
+- E-mail powstaje z imienia i nazwiska (bez polskich znaków) i jest unikalny. Klienci biznesowi
+  mają adres w domenie firmowej, pozostali w darmowej domenie pocztowej.
+- Data rejestracji jest losowa z okresu działalności; `customer_id` rośnie razem z datą rejestracji.
+
+### Sprzęt
+
+- Katalog zawiera 15 rzeczywistych modeli, po 3 w kategoriach `laptop`, `camera`, `projector`,
+  `console`, `drone`; każdy model ma 10 egzemplarzy. Ceny i numery seryjne (`TEST-…`) są fikcyjne.
+- Data zakupu jest losowa z trzech lat przed datą odniesienia.
+- Około 5% egzemplarzy ma status `maintenance`, a około 3% `retired`. Status `rented` mają
+  egzemplarze w otwartych wypożyczeniach, pozostałe są `available`.
+- Egzemplarz `retired` ma w generatorze datę wycofania (co najmniej 30 dni po zakupie i otwarciu
+  firmy). Nie trafia ona do bazy, bo schemat nie ma takiej kolumny. Służy tylko temu, żeby
+  wycofany sprzęt miał historię wypożyczeń zakończonych przed wycofaniem.
+
+### Wypożyczenia
+
+- Wypożyczenie zaczyna się w godzinach pracy (9:00–18:59) między otwarciem firmy a dniem
+  przed datą odniesienia. Klient musi być już zarejestrowany, a sprzęt kupiony co najmniej dzień wcześniej.
+- Planowany czas wypożyczenia to 1–14 dni. Wypożyczenie obejmuje 1–4 egzemplarze, najczęściej jeden.
+- Ten sam egzemplarz nie może być w dwóch wypożyczeniach jednocześnie. Sprzęt w serwisie
+  lub wycofany nie trafia do otwartych wypożyczeń.
+- Około 5% wypożyczeń jest anulowanych: wszystkie ich pozycje są anulowane, nie mają daty zwrotu
+  ani płatności. W około 8% pozostałych wypożyczeń z co najmniej dwiema pozycjami anulowana jest jedna pozycja.
+- Około 20% zwrotów jest spóźnionych o 1–10 dni; pozostałe wracają najpóźniej w dniu `due_date`.
+- Wypożyczenie jest otwarte (`return_date = NULL`), jeśli planowany zwrot wypada po dacie
+  odniesienia. Dodatkowo około 10% wypożyczeń z ostatnich 45 dni nie zostało jeszcze zwróconych,
+  część z nich jest przetrzymana po `due_date`.
+- Przy około 15% zwróconych pozycji zapisano uwagę o stanie sprzętu (`return_notes`).
+
+### Płatności
+
+Płatności dotyczą tylko nieanulowanych wypożyczeń, a kwoty liczone są z nieanulowanych pozycji.
+
+| Typ | Kwota | Data |
+| --- | --- | --- |
+| `rental_fee` | suma `daily_rate` pozycji × planowana liczba dni (`due_date` − dzień wypożyczenia) | przy wypożyczeniu |
+| `deposit` | suma kaucji pozycji | przy wypożyczeniu |
+| `deposit_refund` | cała wpłacona kaucja | przy zwrocie |
+| `penalty` | suma kar pozycji, tylko gdy jest większa od zera | przy zwrocie |
+
+- Opłata obejmuje cały planowany okres; wcześniejszy zwrot nie obniża ceny.
+- Kaucja jest zwracana w całości, także gdy przy zwrocie zapisano uwagę o uszkodzeniu (uproszczenie).
+- Kara wynosi dni opóźnienia × `daily_rate` × 1,5. Opłata `rental_fee` obejmuje tylko planowany
+  okres, więc bez mnożnika dzień spóźnienia kosztowałby tyle samo co zwykły dzień wypożyczenia
+  i nie byłby żadną karą. Mnożnik 1,5 to zwykła stawka plus 50% narzutu.
+- Sposób płatności jest losowany: karta 45%, BLIK 25%, gotówka 15%, przelew 15%. Zwrot kaucji
+  odbywa się tym samym sposobem co wpłata, a sposób zapłaty kary losowany jest osobno.

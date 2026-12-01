@@ -23,6 +23,13 @@ def reseed():
     rng.seed(SEED)
 
 
+def make_units(count, purchase_date=date(2023, 1, 1)):
+    """Proste egzemplarze do testów z ręcznie przygotowanymi danymi."""
+    return [{"equipment_id": i, "daily_rate": money(50), "deposit": money(300),
+             "status": "available", "purchase_date": purchase_date}
+            for i in range(1, count + 1)]
+
+
 def build_dataset():
     """Ten sam przebieg co w generate_data.py: 200 klientów, 150 sprzętów, 1000 wypożyczeń."""
     reseed()
@@ -242,16 +249,34 @@ class RentalsTests(unittest.TestCase):
             else:
                 self.assertEqual(e["status"], before)
 
-    def test_retired_equipment_without_date_is_never_rented(self):
-        retired = {eid for eid, s in self.statuses_before.items() if s == "retired"}
+    def test_retired_equipment_is_rented_only_before_retirement(self):
+        retired = {e["equipment_id"]: e for e in self.equipment
+                   if self.statuses_before[e["equipment_id"]] == "retired"}
         self.assertTrue(retired)
-        self.assertFalse(any(it["equipment_id"] in retired for it in self.items))
+        used = [it for it in self.items if it["equipment_id"] in retired]
+        self.assertTrue(used)  # wycofany sprzęt ma historię wypożyczeń
+        for it in used:
+            r = self.rental_by_id[it["rental_id"]]
+            end = r["return_date"] or r["rental_date"]  # anulowane kończą się od razu
+            with self.subTest(rental_item_id=it["rental_item_id"]):
+                self.assertFalse(r["return_date"] is None and not r["is_cancelled"])
+                self.assertLess(end.date(), retired[it["equipment_id"]]["_retired_date"])
+
+    def test_retired_equipment_without_date_is_never_rented(self):
+        reseed()
+        equipment = make_units(20)
+        equipment[0]["status"] = "retired"  # bez "_retired_date"
+        _, items, _ = generate_rentals([{"customer_id": 1}], equipment, 300)
+        self.assertFalse(any(it["equipment_id"] == 1 for it in items))
+
+    def test_too_little_equipment_is_reported_clearly(self):
+        reseed()
+        with self.assertRaisesRegex(ValueError, "Brak wolnego sprzętu"):
+            generate_rentals([{"customer_id": 1}], make_units(1), 1000)
 
     def test_retired_equipment_with_date_is_returned_before_retirement(self):
         reseed()
-        equipment = [{"equipment_id": i, "daily_rate": money(50), "deposit": money(300),
-                      "status": "available", "purchase_date": date(2023, 1, 1)}
-                     for i in range(1, 6)]
+        equipment = make_units(20)
         equipment[0]["status"] = "retired"
         equipment[0]["_retired_date"] = date(2025, 6, 1)
         rentals, items, _ = generate_rentals([{"customer_id": 1}], equipment, 300)
