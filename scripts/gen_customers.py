@@ -1,4 +1,4 @@
-"""Klienci (Osoba 1)."""
+"""Klienci"""
 
 import re
 from datetime import timedelta

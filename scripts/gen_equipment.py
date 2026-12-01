@@ -1,4 +1,4 @@
-"""Katalog modeli i generator egzemplarzy sprzętu (Osoba 2)."""
+"""Katalog modeli i generator egzemplarzy sprzętu."""
 
 from datetime import timedelta
 

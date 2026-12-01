@@ -1,4 +1,4 @@
-"""Wypożyczenia, pozycje wypożyczeń i płatności (Osoba 3)."""
+"""Wypożyczenia, pozycje wypożyczeń i płatności."""
 
 from datetime import datetime, time, timedelta
 

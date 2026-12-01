@@ -20,7 +20,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 # testy generatorów
-python -m unittest discover -s tests -v
+python -m pytest
 
 # ponowne wygenerowanie sql/02_data.sql (opcjonalne, plik jest w repozytorium)
 python scripts/generate_data.py
@@ -48,7 +48,8 @@ psql -d wypozyczalnia -v ON_ERROR_STOP=1 -f sql/02_data.sql
 | `scripts/gen_equipment.py` | Katalog modeli i egzemplarze sprzętu |
 | `scripts/gen_rentals.py` | Wypożyczenia, pozycje wypożyczeń i płatności |
 | `scripts/generate_data.py` | Uruchamia generatory i zapisuje `sql/02_data.sql` |
-| `tests/` | Testy generatorów (`unittest`) |
+| `tests/` | Testy generatorów (`pytest`); test `test_generate_data.py` sprawdza też, czy `sql/02_data.sql` jest aktualny |
+| `pyproject.toml` | Konfiguracja `pytest` (katalog testów, ścieżka do `scripts/`) |
 
 ## Schemat bazy danych
 
