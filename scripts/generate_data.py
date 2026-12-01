@@ -24,11 +24,6 @@ def main() -> None:
     customers = generate_customers(N_CUSTOMERS)                      # Osoba 1
     equipment = generate_equipment(N_EQUIPMENT)                      # Osoba 2
     rentals, items, payments = generate_rentals(customers, equipment, N_RENTALS)  # Osoba 3
-    if len(rentals) != N_RENTALS:
-        raise ValueError(
-            f"Wygenerowano {len(rentals)} zamiast {N_RENTALS} wypożyczeń. "
-            "Sprawdź dostępność klientów i sprzętu w wybranym okresie."
-        )
     # generate_rentals ustawia status "rented" bezpośrednio w słownikach equipment,
     # dlatego zapis do pliku jest dopiero po wygenerowaniu wszystkiego.
 

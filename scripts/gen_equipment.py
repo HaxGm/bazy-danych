@@ -2,7 +2,10 @@
 
 from datetime import timedelta
 
-from common import TODAY, fake, money, rng
+from common import BUSINESS_START, TODAY, fake, money, rng
+
+# Wycofany egzemplarz pracował co najmniej tyle dni od zakupu (i od otwarcia firmy).
+MIN_SERVICE_DAYS = 30
 
 
 # Modele są rzeczywiste, ale ceny w PLN i numery seryjne są danymi testowymi.
@@ -145,12 +148,21 @@ MODEL_CATALOG = [
 ]
 
 
+def _retirement_date(purchase_date):
+    """Data wycofania: po co najmniej MIN_SERVICE_DAYS dniach pracy, najpóźniej wczoraj."""
+    last = TODAY - timedelta(days=1)
+    first = max(purchase_date, BUSINESS_START) + timedelta(days=MIN_SERVICE_DAYS)
+    return fake.date_between(start_date=min(first, last), end_date=last)
+
+
 def generate_equipment(n: int) -> list[dict]:
     """Zwraca n egzemplarzy; klucze jak w COLUMNS["equipment"], equipment_id = 1..n.
 
     Modele wybieramy kolejno z katalogu, więc przy n=150 każdy ma 10 sztuk.
     Około 5% egzemplarzy jest w serwisie, a 3% wycofanych (po zaokrągleniu
     w dół). Status rented ustawia później generate_rentals.
+    Egzemplarze wycofane mają dodatkowy klucz "_retired_date" (nie trafia do bazy,
+    bo nie ma takiej kolumny): generate_rentals wypożycza je tylko przed tą datą.
     Losowanie korzysta ze wspólnych fake i rng oraz stałej daty TODAY.
     Dla n=0 zwraca pustą listę, dla n<0 zgłasza ValueError.
     """
@@ -172,7 +184,7 @@ def generate_equipment(n: int) -> list[dict]:
     for index in range(n):
         model = MODEL_CATALOG[index % len(MODEL_CATALOG)]
         equipment_id = index + 1
-        equipment.append({
+        unit = {
             "equipment_id": equipment_id,
             "name": model["name"],
             "category": model["category"],
@@ -187,6 +199,9 @@ def generate_equipment(n: int) -> list[dict]:
                 start_date=TODAY - timedelta(days=3 * 365),
                 end_date=TODAY - timedelta(days=1),
             ),
-        })
+        }
+        if unit["status"] == "retired":
+            unit["_retired_date"] = _retirement_date(unit["purchase_date"])
+        equipment.append(unit)
 
     return equipment
