@@ -54,27 +54,14 @@ def _rental_dates(
     return sorted(dates)
 
 
-def _can_rent(eq: dict, is_open: bool, busy_until: datetime) -> bool:
-    """Czy egzemplarz może trafić do wypożyczenia zajmującego go do busy_until.
-
-    - w otwartym wypożyczeniu może być tylko sprzęt "available"
-      (na końcu dostaje "rented"; maintenance/retired nie mogą być wypożyczone),
-    - sprzęt "retired" tylko wtedy, gdy wrócił przed datą wycofania
-      (pomocniczy klucz "_retired_date" od Osoby 2; bez niego nie wypożyczamy go wcale).
-    """
-    status = eq.get("status", "available")
-    if is_open and status != "available":
-        return False
-    if status == "retired":
-        retired = eq.get("_retired_date")
-        return retired is not None and busy_until.date() < retired
-    return True
-
-
 def generate_rentals(
     customers: list[dict], equipment: list[dict], n: int
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """Zwraca (rentals, rental_items, payments); klucze jak w COLUMNS, id = 1, 2, 3, ...
+
+    Cały sprzęt traktuje jako będący w obiegu przez całą historię (statusy
+    "maintenance" i "retired" nadaje później assign_final_statuses). Na koniec
+    egzemplarzom z otwartych wypożyczeń ustawia status "rented".
 
     Zawsze generuje dokładnie n wypożyczeń albo zgłasza ValueError, gdy któreś
     nie ma klienta lub wolnego sprzętu (wtedy trzeba zmienić dane wejściowe).
@@ -116,14 +103,9 @@ def generate_rentals(
                 return_date = None
             else:
                 return_date = planned_return
-        is_open = not is_cancelled and return_date is None
-        busy_until = rental_date if is_cancelled else (return_date or datetime.max)
 
-        candidates = [
-            eid for eid, ff in free_from.items()
-            if ff is not None and ff <= rental_date
-            and _can_rent(by_id[eid], is_open, busy_until)
-        ]
+        # wolne są egzemplarze, które już wróciły (None = wciąż wypożyczony)
+        candidates = [eid for eid, ff in free_from.items() if ff is not None and ff <= rental_date]
         if not candidates:
             raise ValueError(
                 f"Brak wolnego sprzętu na {rental_date:%Y-%m-%d %H:%M} "

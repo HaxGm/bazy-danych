@@ -1,6 +1,6 @@
 """Testy wypożyczeń, pozycji wypożyczeń i płatności."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
@@ -238,50 +238,31 @@ def test_rented_status_matches_open_rentals(dataset):
         if not it["is_cancelled"] and dataset.rental_by_id[it["rental_id"]]["return_date"] is None
     }
     rented = {e["equipment_id"] for e in dataset.equipment if e["status"] == "rented"}
+    # każdy sprzęt z otwartego wypożyczenia jest "rented", a żaden inny nie jest,
+    # więc sprzęt w serwisie ani wycofany nie ma otwartego wypożyczenia
     assert open_units == rented
     assert rented
-    # "rented" dostaje tylko sprzęt, który był "available"; reszta statusów bez zmian
-    for e in dataset.equipment:
-        before = dataset.statuses_before[e["equipment_id"]]
-        if e["status"] == "rented":
-            assert before == "available", e["equipment_id"]
-        else:
-            assert e["status"] == before, e["equipment_id"]
 
 
-def test_retired_equipment_is_rented_only_before_retirement(dataset):
-    retired = {e["equipment_id"]: e for e in dataset.equipment if e["status"] == "retired"}
-    assert retired
-    used = [it for it in dataset.items if it["equipment_id"] in retired]
+def test_final_statuses_in_dataset(dataset):
+    statuses = Counter(e["status"] for e in dataset.equipment)
+    assert statuses["maintenance"] == 7
+    assert statuses["retired"] == 5
+    assert statuses["rented"] + statuses["available"] == 150 - 7 - 5
+
+
+def test_retired_equipment_history_ends_with_return(dataset):
+    retired = {e["equipment_id"] for e in dataset.equipment if e["status"] == "retired"}
+    used = [it for it in dataset.items if it["equipment_id"] in retired and not it["is_cancelled"]]
     assert used  # wycofany sprzęt ma historię wypożyczeń
     for it in used:
-        r = dataset.rental_by_id[it["rental_id"]]
-        end = r["return_date"] or r["rental_date"]  # anulowane kończą się od razu
-        assert r["return_date"] is not None or r["is_cancelled"], it["rental_item_id"]
-        assert end.date() < retired[it["equipment_id"]]["_retired_date"], it["rental_item_id"]
+        assert dataset.rental_by_id[it["rental_id"]]["return_date"] is not None, it["rental_item_id"]
 
 
-def test_retired_equipment_without_date_is_never_rented():
+def test_generate_rentals_sets_only_rented_status():
     equipment = make_units(20)
-    equipment[0]["status"] = "retired"  # bez "_retired_date"
-    _, items, _ = generate_rentals([{"customer_id": 1}], equipment, 300)
-    assert not any(it["equipment_id"] == 1 for it in items)
-
-
-def test_retired_equipment_with_date_is_returned_before_retirement():
-    retired_on = date(2025, 6, 1)
-    equipment = make_units(20)
-    equipment[0]["status"] = "retired"
-    equipment[0]["_retired_date"] = retired_on
-    rentals, items, _ = generate_rentals([{"customer_id": 1}], equipment, 300)
-    by_id = {r["rental_id"]: r for r in rentals}
-    used = [it for it in items if it["equipment_id"] == 1 and not it["is_cancelled"]]
-    assert used
-    for it in used:
-        r = by_id[it["rental_id"]]
-        assert r["return_date"] is not None
-        assert r["return_date"].date() < retired_on
-    assert equipment[0]["status"] == "retired"
+    generate_rentals([{"customer_id": 1}], equipment, 300)
+    assert {e["status"] for e in equipment} <= {"available", "rented"}
 
 
 # ----- pozostałe -----

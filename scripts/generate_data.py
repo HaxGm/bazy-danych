@@ -6,7 +6,7 @@ from pathlib import Path
 
 from common import BUSINESS_START, COLUMNS, SEED, TODAY, reset_random, sql_insert, sql_setval
 from gen_customers import generate_customers
-from gen_equipment import generate_equipment
+from gen_equipment import assign_final_statuses, generate_equipment
 from gen_rentals import generate_rentals
 
 N_CUSTOMERS = 200
@@ -22,8 +22,10 @@ def generate_all() -> dict[str, list[dict]]:
     customers = generate_customers(N_CUSTOMERS)                      # Osoba 1
     equipment = generate_equipment(N_EQUIPMENT)                      # Osoba 2
     rentals, items, payments = generate_rentals(customers, equipment, N_RENTALS)  # Osoba 3
-    # generate_rentals ustawia status "rented" bezpośrednio w słownikach equipment,
-    # dlatego zapis do pliku jest dopiero po wygenerowaniu wszystkiego.
+    assign_final_statuses(equipment)                                 # Osoba 2
+    # generate_rentals ("rented") i assign_final_statuses ("maintenance", "retired")
+    # zmieniają statusy bezpośrednio w słownikach equipment, dlatego zapis do pliku
+    # jest dopiero po wygenerowaniu wszystkiego.
     return {
         "customers": customers,
         "equipment": equipment,
