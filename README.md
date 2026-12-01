@@ -70,7 +70,7 @@ Przechowuje pozycje wypożyczenia: egzemplarze sprzętu, stawki i kary. Łączy 
 | `equipment_id` | Identyfikator wypożyczonego egzemplarza sprzętu. Dodać można tylko sprzęt w stanie `available`; po dodaniu jego stan zmienia się na `rented`. | `integer` | `NOT NULL`, `FOREIGN KEY` do `equipment.equipment_id`, `ON DELETE RESTRICT`, `UNIQUE (rental_id, equipment_id)` |
 | `daily_rate` | Stawka za dobę zapisana w chwili wypożyczenia. Późniejsza zmiana cennika nie zmienia rozliczenia. | `numeric(10,2)` | `NOT NULL`, `CHECK (daily_rate > 0)` |
 | `deposit` | Kaucja zapisana w chwili wypożyczenia. | `numeric(10,2)` | `NOT NULL`, `DEFAULT 0`, `CHECK (deposit >= 0)` |
-| `penalty` | Kara za spóźnienie, naliczana automatycznie przy zwrocie za każdy rozpoczęty dzień po `due_date`, w wysokości `daily_rate` danej pozycji. | `numeric(10,2)` | Dopuszcza `NULL`, `CHECK (penalty >= 0)` |
+| `penalty` | Kara za spóźnienie, naliczana automatycznie przy zwrocie za każdy rozpoczęty dzień po `due_date`, w wysokości 1,5 × `daily_rate` danej pozycji (kara = liczba dni opóźnienia × `daily_rate` × 1,5). Zwrot w terminie daje `0`; `NULL` oznacza, że sprzęt jeszcze nie wrócił albo pozycja jest anulowana. | `numeric(10,2)` | Dopuszcza `NULL`, `CHECK (penalty >= 0)` |
 | `return_notes` | Uwagi przy zwrocie, np. uszkodzenia. | `varchar(500)` | Dopuszcza `NULL` |
 | `is_cancelled` | Informacja, czy pozycja została anulowana. Anulowanie pojedynczej pozycji zwalnia tylko przypisany jej sprzęt. | `boolean` | `NOT NULL`, `DEFAULT false` |
 
