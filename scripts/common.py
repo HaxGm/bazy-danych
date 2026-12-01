@@ -21,9 +21,18 @@ TODAY = date(2026, 11, 26)
 # Firma działa dwa lata; klienci i wypożyczenia nie mogą być wcześniejsze.
 BUSINESS_START = date(2024, 11, 26)
 
-Faker.seed(SEED)
 fake = Faker("pl_PL")
-rng = random.Random(SEED)
+rng = random.Random()
+
+
+def reset_random() -> None:
+    """Ustawia fake i rng na stan początkowy (ziarno SEED), żeby dane były powtarzalne."""
+    fake.unique.clear()
+    fake.seed_instance(SEED)
+    rng.seed(SEED)
+
+
+reset_random()
 
 # Kolumny zgodne z docs/schema.dbml.
 COLUMNS = {
