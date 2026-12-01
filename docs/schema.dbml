@@ -73,7 +73,7 @@ Table rental_items {
   equipment_id integer [not null]
   daily_rate numeric(10,2) [not null, note: '> 0; stawka zapisana w chwili wypożyczenia']
   deposit numeric(10,2) [not null, default: 0, note: '>= 0; kaucja zapisana w chwili wypożyczenia']
-  penalty numeric(10,2) [null, note: '>= 0; naliczana automatycznie przy zwrocie']
+  penalty numeric(10,2) [null, note: '>= 0; naliczana automatycznie przy zwrocie: dni opóźnienia × daily_rate × 1,5; 0 przy zwrocie w terminie, NULL przed zwrotem lub dla anulowanej pozycji']
   return_notes varchar(500) [null, note: 'np. uszkodzenia']
   is_cancelled boolean [not null, default: false]
 
