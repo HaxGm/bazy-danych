@@ -175,7 +175,7 @@ def generate_equipment(n: int) -> list[dict]:
             "category": model["category"],
             "manufacturer": model["manufacturer"],
             # Jawne id gwarantuje unikalność także przy powtórzeniu losowej części.
-            "serial_number": f"TEST-{equipment_id:06d}-{fake.bothify('??########')}",
+            "serial_number": f"{equipment_id:06d}-{fake.bothify('??########')}",
             "description": model["description"],
             "daily_rate": money(model["daily_rate"]),
             "deposit": money(model["deposit"]),
