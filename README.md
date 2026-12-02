@@ -33,8 +33,7 @@ psql -d wypozyczalnia -v ON_ERROR_STOP=1 -f sql/02_data.sql
 
 - Do samego wczytania danych Python nie jest potrzebny, bo `sql/02_data.sql` jest w repozytorium.
 - `sql/01_schema.sql` najpierw usuwa istniejące tabele i typy, więc można go uruchamiać wielokrotnie.
-- Generator jest deterministyczny (stałe ziarno i data odniesienia): każde uruchomienie
-  daje identyczny plik. Po zmianie generatora trzeba wygenerować i zacommitować plik ponownie.
+- Generator jest deterministyczny (stałe ziarno i data odniesienia).
 
 ## Struktura repozytorium
 
@@ -155,7 +154,7 @@ są stałymi w `scripts/common.py`.
 ### Sprzęt
 
 - Katalog zawiera 15 rzeczywistych modeli, po 3 w kategoriach `laptop`, `camera`, `projector`,
-  `console`, `drone`; każdy model ma 10 egzemplarzy. Ceny i numery seryjne (`TEST-…`) są fikcyjne.
+  `console`, `drone`; każdy model ma 10 egzemplarzy. Ceny i numery seryjne są fikcyjne.
 - Data zakupu jest losowa z trzech lat przed datą odniesienia.
 - Przez całą historię wszystkie egzemplarze są w obiegu. Statusy odpowiadają stanowi na dzień
   odniesienia i są nadawane dopiero po wygenerowaniu wypożyczeń:
