@@ -3,10 +3,14 @@
 -- działanie bazy (etap 03.12).
 --
 -- Uruchomienie (po załadowaniu 01_schema.sql i 02_data.sql):
---   psql -d wypozyczalnia -a -f sql/03_queries.sql > docs/03_wyniki.txt 2>&1
+--   psql -d wypozyczalnia -a -f sql/03_queries.sql > docs/03_results.txt 2>&1
 --
 -- "Dzisiaj" w danych to 26.11.2026 (stała TODAY z generatora),
 -- dlatego zamiast CURRENT_DATE używamy DATE '2026-11-26'.
+--
+-- Data zwrotu jest zapisywana osobno dla każdej pozycji
+-- (rental_items.return_date). Wypożyczenie jest w toku, dopóki któraś
+-- jego nieanulowana pozycja ma return_date = NULL.
 -- =====================================================================
 
 
@@ -16,7 +20,7 @@
 
 -- A1. Liczba rekordów w tabelach
 --     Oczekiwane: customers 200, equipment 150, rentals 1000,
---                 rental_items 1717, payments 3042
+--                 rental_items 1724, payments 3038
 SELECT 'customers' AS tabela, count(*) FROM customers
 UNION ALL SELECT 'equipment', count(*) FROM equipment
 UNION ALL SELECT 'rentals', count(*) FROM rentals
@@ -46,10 +50,11 @@ ORDER BY conrelid::regclass::text, contype, conname;
 -- =====================================================================
 
 -- B1. Ten sam egzemplarz wypożyczony dwa razy jednocześnie
+--     (okres pozycji: od wypożyczenia do zwrotu TEJ pozycji)
 --     Oczekiwane: 0 wierszy
 WITH s AS (
     SELECT ri.equipment_id, r.rental_id,
-           tsrange(r.rental_date, COALESCE(r.return_date, 'infinity'), '[)') AS okres
+           tsrange(r.rental_date, COALESCE(ri.return_date, 'infinity'), '[)') AS okres
     FROM rental_items ri
     JOIN rentals r USING (rental_id)
     WHERE NOT ri.is_cancelled AND NOT r.is_cancelled
@@ -60,7 +65,7 @@ JOIN s b ON a.equipment_id = b.equipment_id
         AND a.rental_id < b.rental_id
         AND a.okres && b.okres;
 
--- B2. Status 'rented' niezgodny z otwartymi wypożyczeniami
+-- B2. Status 'rented' niezgodny z niezwróconymi pozycjami
 --     Oczekiwane: 0 wierszy
 SELECT e.equipment_id, e.status
 FROM equipment e
@@ -71,28 +76,39 @@ WHERE (e.status = 'rented') <> EXISTS (
     WHERE ri.equipment_id = e.equipment_id
       AND NOT ri.is_cancelled
       AND NOT r.is_cancelled
-      AND r.return_date IS NULL
+      AND ri.return_date IS NULL
 );
 
 -- B3. Kary niezgodne ze wzorem: dni spóźnienia × daily_rate × 1,5
---     (dla anulowanych i niezwróconych pozycji kara ma być NULL)
+--     (spóźnienie = data zwrotu pozycji względem rentals.due_date;
+--     kara jest NULL dokładnie wtedy, gdy pozycja nie ma return_date)
 --     Oczekiwane: 0 wierszy
-SELECT ri.rental_item_id, ri.penalty
+SELECT ri.rental_item_id, ri.return_date, ri.penalty
 FROM rental_items ri
 JOIN rentals r USING (rental_id)
-WHERE (NOT ri.is_cancelled AND r.return_date IS NOT NULL
+WHERE (ri.return_date IS NOT NULL
        AND ri.penalty IS DISTINCT FROM
-           round(GREATEST(0, r.return_date::date - r.due_date) * ri.daily_rate * 1.5, 2))
-   OR ((ri.is_cancelled OR r.return_date IS NULL) AND ri.penalty IS NOT NULL);
+           round(GREATEST(0, ri.return_date::date - r.due_date) * ri.daily_rate * 1.5, 2))
+   OR (ri.return_date IS NULL AND ri.penalty IS NOT NULL);
 
--- B4. Niepoprawne daty wypożyczeń: termin nie po dniu wypożyczenia,
---     zwrot przed wypożyczeniem, anulowane z datą zwrotu
+-- B4. Niepoprawne daty: termin nie po dniu wypożyczenia, zwrot pozycji
+--     przed wypożyczeniem albo po dacie odniesienia, anulowana pozycja
+--     z datą zwrotu
 --     Oczekiwane: 0 wierszy
-SELECT rental_id, rental_date, due_date, return_date, is_cancelled
-FROM rentals
-WHERE due_date <= rental_date::date
-   OR return_date < rental_date
-   OR (is_cancelled AND return_date IS NOT NULL);
+SELECT r.rental_id, NULL::integer AS rental_item_id, 'termin nie po dniu wypozyczenia' AS problem
+FROM rentals r
+WHERE r.due_date <= r.rental_date::date
+UNION ALL
+SELECT ri.rental_id, ri.rental_item_id,
+       CASE WHEN ri.is_cancelled THEN 'anulowana pozycja z data zwrotu'
+            WHEN ri.return_date < r.rental_date THEN 'zwrot przed wypozyczeniem'
+            ELSE 'zwrot po dacie odniesienia' END
+FROM rental_items ri
+JOIN rentals r USING (rental_id)
+WHERE ri.return_date IS NOT NULL
+  AND (ri.is_cancelled
+       OR ri.return_date < r.rental_date
+       OR ri.return_date >= TIMESTAMP '2026-11-26 00:00:00');
 
 -- B5. Wypożyczenie przed rejestracją klienta albo przed zakupem sprzętu
 --     Oczekiwane: 0 wierszy
@@ -144,6 +160,22 @@ SELECT p.payment_id, p.rental_id, p.amount, p.type
 FROM payments p
 JOIN rentals r USING (rental_id)
 WHERE p.amount <= 0 OR r.is_cancelled;
+
+-- B10. Zwroty kaucji niezgodne ze zwróconymi pozycjami
+--      (przy zwrotach częściowych kaucja wraca w kilku płatnościach;
+--      ich suma ma być równa kaucjom zwróconych pozycji)
+--      Oczekiwane: 0 wierszy
+SELECT r.rental_id,
+       COALESCE(p.zwrocono, 0) AS zwrocona_kaucja,
+       COALESCE(i.kaucje, 0)   AS kaucje_zwroconych_pozycji
+FROM rentals r
+LEFT JOIN (SELECT rental_id, sum(amount) AS zwrocono
+           FROM payments WHERE type = 'deposit_refund'
+           GROUP BY rental_id) p USING (rental_id)
+LEFT JOIN (SELECT rental_id, sum(deposit) AS kaucje
+           FROM rental_items WHERE return_date IS NOT NULL
+           GROUP BY rental_id) i USING (rental_id)
+WHERE COALESCE(p.zwrocono, 0) <> COALESCE(i.kaucje, 0);
 
 
 -- =====================================================================
@@ -219,16 +251,21 @@ ROLLBACK;
 -- =====================================================================
 
 -- D1. Wypożyczenia w toku po terminie: kto przetrzymuje sprzęt
+--     (liczymy tylko pozycje, które jeszcze nie wróciły)
 SELECT r.rental_id,
        c.first_name || ' ' || c.last_name AS klient,
        c.phone_number,
        r.due_date,
-       DATE '2026-11-26' - r.due_date AS dni_po_terminie
+       DATE '2026-11-26' - r.due_date AS dni_po_terminie,
+       count(*) AS niezwrocone_pozycje
 FROM rentals r
 JOIN customers c USING (customer_id)
-WHERE r.return_date IS NULL
+JOIN rental_items ri USING (rental_id)
+WHERE ri.return_date IS NULL
+  AND NOT ri.is_cancelled
   AND NOT r.is_cancelled
   AND r.due_date < DATE '2026-11-26'
+GROUP BY r.rental_id, c.customer_id
 ORDER BY dni_po_terminie DESC;
 
 -- D2. Przychód miesięcznie: opłaty za wypożyczenie i kary
@@ -288,12 +325,13 @@ FROM payments
 GROUP BY method
 ORDER BY liczba DESC;
 
--- D8. Punktualność zwrotów i łączna suma kar
-SELECT count(*) FILTER (WHERE return_date::date <= due_date) AS w_terminie,
-       count(*) FILTER (WHERE return_date::date >  due_date) AS po_terminie,
-       (SELECT sum(penalty) FROM rental_items) AS suma_kar
-FROM rentals
-WHERE return_date IS NOT NULL;
+-- D8. Punktualność zwrotów pozycji i łączna suma kar
+SELECT count(*) FILTER (WHERE ri.return_date::date <= r.due_date) AS pozycje_w_terminie,
+       count(*) FILTER (WHERE ri.return_date::date >  r.due_date) AS pozycje_po_terminie,
+       sum(ri.penalty) AS suma_kar
+FROM rental_items ri
+JOIN rentals r USING (rental_id)
+WHERE ri.return_date IS NOT NULL;
 
 -- D9. Aktualny stan sprzętu wg kategorii
 SELECT category AS kategoria,
@@ -304,3 +342,28 @@ SELECT category AS kategoria,
 FROM equipment
 GROUP BY category
 ORDER BY category;
+
+-- D10. Stan wypożyczeń wyliczany z pozycji, w tym zwroty częściowe
+--      zakończone: wszystkie nieanulowane pozycje wróciły
+--      w toku:     któraś nieanulowana pozycja nie ma return_date
+--      częściowy zwrot: pozycje wracały w różnym czasie albo część już wróciła
+WITH stan AS (
+    SELECT r.rental_id,
+           r.is_cancelled,
+           count(*) FILTER (WHERE NOT ri.is_cancelled AND ri.return_date IS NULL) AS niezwrocone,
+           count(*) FILTER (WHERE NOT ri.is_cancelled AND ri.return_date IS NOT NULL) AS zwrocone,
+           count(DISTINCT ri.return_date) FILTER (WHERE NOT ri.is_cancelled) AS rozne_daty_zwrotu
+    FROM rentals r
+    JOIN rental_items ri USING (rental_id)
+    GROUP BY r.rental_id
+)
+SELECT CASE WHEN is_cancelled THEN 'anulowane'
+            WHEN niezwrocone > 0 THEN 'w toku'
+            ELSE 'zakonczone' END AS stan,
+       count(*) AS wypozyczenia,
+       count(*) FILTER (WHERE NOT is_cancelled
+                          AND (rozne_daty_zwrotu > 1 OR (zwrocone > 0 AND niezwrocone > 0)))
+           AS w_tym_zwrot_czesciowy
+FROM stan
+GROUP BY 1
+ORDER BY 1;
