@@ -1,0 +1,483 @@
+-- =====================================================================
+-- Wypożyczalnia sprzętu elektronicznego: zapytania sprawdzające
+-- działanie bazy (etap 03.12).
+--
+-- Uruchomienie (po załadowaniu 01_schema.sql i 02_data.sql):
+--   psql -d wypozyczalnia -a -f sql/03_queries.sql > docs/03_wyniki.txt 2>&1
+--
+-- "Dzisiaj" w danych to 26.11.2026 (stała TODAY z generatora),
+-- dlatego zamiast CURRENT_DATE używamy DATE '2026-11-26'.
+-- =====================================================================
+-- =====================================================================
+-- A. URUCHOMIENIE BAZY
+-- =====================================================================
+-- A1. Liczba rekordów w tabelach
+--     Oczekiwane: customers 200, equipment 150, rentals 1000,
+--                 rental_items 1717, payments 3042
+SELECT 'customers' AS tabela, count(*) FROM customers
+UNION ALL SELECT 'equipment', count(*) FROM equipment
+UNION ALL SELECT 'rentals', count(*) FROM rentals
+UNION ALL SELECT 'rental_items', count(*) FROM rental_items
+UNION ALL SELECT 'payments', count(*) FROM payments;
+    tabela    | count 
+--------------+-------
+ customers    |   200
+ equipment    |   150
+ rentals      |  1000
+ rental_items |  1706
+ payments     |  3065
+(5 rows)
+
+-- A2. Typy wyliczeniowe (ENUM) i ich wartości
+SELECT t.typname AS typ,
+       string_agg(e.enumlabel, ', ' ORDER BY e.enumsortorder) AS wartosci
+FROM pg_type t
+JOIN pg_enum e ON e.enumtypid = t.oid
+GROUP BY t.typname
+ORDER BY t.typname;
+       typ        |                   wartosci                   
+------------------+----------------------------------------------
+ equipment_status | available, rented, maintenance, retired
+ payment_method   | cash, card, bank_transfer, blik
+ payment_type     | rental_fee, deposit, deposit_refund, penalty
+(3 rows)
+
+-- A3. Więzy w schemacie (PRIMARY KEY, FOREIGN KEY, UNIQUE)
+SELECT conrelid::regclass AS tabela,
+       conname AS nazwa,
+       pg_get_constraintdef(oid) AS definicja
+FROM pg_constraint
+WHERE connamespace = 'public'::regnamespace
+ORDER BY conrelid::regclass::text, contype, conname;
+    tabela    |               nazwa               |                                    definicja                                     
+--------------+-----------------------------------+----------------------------------------------------------------------------------
+ customers    | customers_pkey                    | PRIMARY KEY (customer_id)
+ customers    | customers_email_key               | UNIQUE (email)
+ customers    | customers_nip_key                 | UNIQUE (nip)
+ equipment    | equipment_pkey                    | PRIMARY KEY (equipment_id)
+ equipment    | equipment_serial_number_key       | UNIQUE (serial_number)
+ payments     | payments_rental_id_fkey           | FOREIGN KEY (rental_id) REFERENCES rentals(rental_id) ON DELETE RESTRICT
+ payments     | payments_pkey                     | PRIMARY KEY (payment_id)
+ rental_items | rental_items_equipment_id_fkey    | FOREIGN KEY (equipment_id) REFERENCES equipment(equipment_id) ON DELETE RESTRICT
+ rental_items | rental_items_rental_id_fkey       | FOREIGN KEY (rental_id) REFERENCES rentals(rental_id) ON DELETE CASCADE
+ rental_items | rental_items_pkey                 | PRIMARY KEY (rental_item_id)
+ rental_items | rental_items_rental_equipment_key | UNIQUE (rental_id, equipment_id)
+ rentals      | rentals_customer_id_fkey          | FOREIGN KEY (customer_id) REFERENCES customers(customer_id) ON DELETE RESTRICT
+ rentals      | rentals_pkey                      | PRIMARY KEY (rental_id)
+(13 rows)
+
+-- =====================================================================
+-- B. SPÓJNOŚĆ DANYCH Z REGUŁAMI BIZNESOWYMI
+--    Każde zapytanie powinno zwrócić 0 wierszy.
+-- =====================================================================
+-- B1. Ten sam egzemplarz wypożyczony dwa razy jednocześnie
+--     Oczekiwane: 0 wierszy
+WITH s AS (
+    SELECT ri.equipment_id, r.rental_id,
+           tsrange(r.rental_date, COALESCE(r.return_date, 'infinity'), '[)') AS okres
+    FROM rental_items ri
+    JOIN rentals r USING (rental_id)
+    WHERE NOT ri.is_cancelled AND NOT r.is_cancelled
+)
+SELECT a.equipment_id, a.rental_id AS wypozyczenie_1, b.rental_id AS wypozyczenie_2
+FROM s a
+JOIN s b ON a.equipment_id = b.equipment_id
+        AND a.rental_id < b.rental_id
+        AND a.okres && b.okres;
+ equipment_id | wypozyczenie_1 | wypozyczenie_2 
+--------------+----------------+----------------
+(0 rows)
+
+-- B2. Status 'rented' niezgodny z otwartymi wypożyczeniami
+--     Oczekiwane: 0 wierszy
+SELECT e.equipment_id, e.status
+FROM equipment e
+WHERE (e.status = 'rented') <> EXISTS (
+    SELECT 1
+    FROM rental_items ri
+    JOIN rentals r USING (rental_id)
+    WHERE ri.equipment_id = e.equipment_id
+      AND NOT ri.is_cancelled
+      AND NOT r.is_cancelled
+      AND r.return_date IS NULL
+);
+ equipment_id | status 
+--------------+--------
+(0 rows)
+
+-- B3. Kary niezgodne ze wzorem: dni spóźnienia × daily_rate × 1,5
+--     (dla anulowanych i niezwróconych pozycji kara ma być NULL)
+--     Oczekiwane: 0 wierszy
+SELECT ri.rental_item_id, ri.penalty
+FROM rental_items ri
+JOIN rentals r USING (rental_id)
+WHERE (NOT ri.is_cancelled AND r.return_date IS NOT NULL
+       AND ri.penalty IS DISTINCT FROM
+           round(GREATEST(0, r.return_date::date - r.due_date) * ri.daily_rate * 1.5, 2))
+   OR ((ri.is_cancelled OR r.return_date IS NULL) AND ri.penalty IS NOT NULL);
+ rental_item_id | penalty 
+----------------+---------
+(0 rows)
+
+-- B4. Niepoprawne daty wypożyczeń: termin nie po dniu wypożyczenia,
+--     zwrot przed wypożyczeniem, anulowane z datą zwrotu
+--     Oczekiwane: 0 wierszy
+SELECT rental_id, rental_date, due_date, return_date, is_cancelled
+FROM rentals
+WHERE due_date <= rental_date::date
+   OR return_date < rental_date
+   OR (is_cancelled AND return_date IS NOT NULL);
+ rental_id | rental_date | due_date | return_date | is_cancelled 
+-----------+-------------+----------+-------------+--------------
+(0 rows)
+
+-- B5. Wypożyczenie przed rejestracją klienta albo przed zakupem sprzętu
+--     Oczekiwane: 0 wierszy
+SELECT r.rental_id, 'przed rejestracja klienta' AS problem
+FROM rentals r
+JOIN customers c USING (customer_id)
+WHERE r.rental_date::date < c.registration_date
+UNION ALL
+SELECT ri.rental_id, 'przed zakupem sprzetu'
+FROM rental_items ri
+JOIN rentals r USING (rental_id)
+JOIN equipment e USING (equipment_id)
+WHERE r.rental_date::date <= e.purchase_date;
+ rental_id | problem 
+-----------+---------
+(0 rows)
+
+-- B6. Anulowane wypożyczenie z nieanulowaną pozycją
+--     Oczekiwane: 0 wierszy
+SELECT ri.rental_item_id, ri.rental_id
+FROM rental_items ri
+JOIN rentals r USING (rental_id)
+WHERE r.is_cancelled AND NOT ri.is_cancelled;
+ rental_item_id | rental_id 
+----------------+-----------
+(0 rows)
+
+-- B7. Stawka lub kaucja w pozycji różna od cennika sprzętu
+--     Oczekiwane: 0 wierszy
+SELECT ri.rental_item_id, ri.daily_rate, e.daily_rate AS cennik_stawka,
+       ri.deposit, e.deposit AS cennik_kaucja
+FROM rental_items ri
+JOIN equipment e USING (equipment_id)
+WHERE ri.daily_rate <> e.daily_rate OR ri.deposit <> e.deposit;
+ rental_item_id | daily_rate | cennik_stawka | deposit | cennik_kaucja 
+----------------+------------+---------------+---------+---------------
+(0 rows)
+
+-- B8. Format danych klientów: telefon (opcjonalny +, 9-15 cyfr),
+--     e-mail, NIP (10 cyfr, cyfra kontrolna z wagami 6,5,7,2,3,4,5,6,7)
+--     Oczekiwane: 0 wierszy
+SELECT customer_id, phone_number, email, nip
+FROM customers
+WHERE phone_number !~ '^\+?\d{9,15}$'
+   OR email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+   OR (nip IS NOT NULL AND (
+          nip !~ '^\d{10}$'
+       OR (  substr(nip, 1, 1)::int * 6 + substr(nip, 2, 1)::int * 5
+           + substr(nip, 3, 1)::int * 7 + substr(nip, 4, 1)::int * 2
+           + substr(nip, 5, 1)::int * 3 + substr(nip, 6, 1)::int * 4
+           + substr(nip, 7, 1)::int * 5 + substr(nip, 8, 1)::int * 6
+           + substr(nip, 9, 1)::int * 7) % 11 <> substr(nip, 10, 1)::int
+   ));
+ customer_id | phone_number | email | nip 
+-------------+--------------+-------+-----
+(0 rows)
+
+-- B9. Płatność z kwotą <= 0 albo przy anulowanym wypożyczeniu
+--     Oczekiwane: 0 wierszy
+SELECT p.payment_id, p.rental_id, p.amount, p.type
+FROM payments p
+JOIN rentals r USING (rental_id)
+WHERE p.amount <= 0 OR r.is_cancelled;
+ payment_id | rental_id | amount | type 
+------------+-----------+--------+------
+(0 rows)
+
+-- =====================================================================
+-- C. WIĘZY W AKCJI (testy negatywne)
+--    Każdy test jest w BEGIN ... ROLLBACK, więc dane się nie zmieniają.
+--    Komunikat ERROR jest tu OCZEKIWANYM wynikiem.
+-- =====================================================================
+-- C1. UNIQUE: drugi klient z tym samym e-mailem
+--     Oczekiwane: ERROR: duplicate key value violates unique constraint
+BEGIN;
+BEGIN
+INSERT INTO customers (first_name, last_name, address, phone_number, email)
+SELECT 'Jan', 'Testowy', 'ul. Testowa 1, 00-001 Warszawa', '123456789', email
+FROM customers
+WHERE customer_id = 1;
+psql:sql/03_queries.sql:161: ERROR:  duplicate key value violates unique constraint "customers_email_key"
+DETAIL:  Key (email)=(wojsa.melania@onet.pl) already exists.
+ROLLBACK;
+ROLLBACK
+-- C2. FOREIGN KEY: wypożyczenie dla nieistniejącego klienta
+--     Oczekiwane: ERROR: ... violates foreign key constraint
+BEGIN;
+BEGIN
+INSERT INTO rentals (customer_id, due_date) VALUES (99999, DATE '2026-12-31');
+psql:sql/03_queries.sql:167: ERROR:  insert or update on table "rentals" violates foreign key constraint "rentals_customer_id_fkey"
+DETAIL:  Key (customer_id)=(99999) is not present in table "customers".
+ROLLBACK;
+ROLLBACK
+-- C3. ON DELETE RESTRICT: usunięcie klienta, który ma wypożyczenia
+--     Oczekiwane: ERROR: update or delete ... violates foreign key constraint
+BEGIN;
+BEGIN
+DELETE FROM customers WHERE customer_id = (SELECT min(customer_id) FROM rentals);
+psql:sql/03_queries.sql:173: ERROR:  update or delete on table "customers" violates foreign key constraint "rentals_customer_id_fkey" on table "rentals"
+DETAIL:  Key (customer_id)=(1) is still referenced from table "rentals".
+ROLLBACK;
+ROLLBACK
+-- C4. ON DELETE CASCADE: usunięcie anulowanego wypożyczenia (bez płatności)
+--     usuwa też jego pozycje
+--     Oczekiwane: pozycje_po < pozycje_przed
+BEGIN;
+BEGIN
+SELECT count(*) AS pozycje_przed FROM rental_items;
+ pozycje_przed 
+---------------
+          1706
+(1 row)
+
+DELETE FROM rentals
+WHERE rental_id = (SELECT min(rental_id) FROM rentals WHERE is_cancelled);
+DELETE 1
+SELECT count(*) AS pozycje_po FROM rental_items;
+ pozycje_po 
+------------
+       1704
+(1 row)
+
+ROLLBACK;
+ROLLBACK
+-- C5. ENUM: niedozwolona wartość statusu sprzętu
+--     Oczekiwane: ERROR: invalid input value for enum equipment_status
+BEGIN;
+BEGIN
+UPDATE equipment SET status = 'broken' WHERE equipment_id = 1;
+psql:sql/03_queries.sql:189: ERROR:  invalid input value for enum equipment_status: "broken"
+LINE 1: UPDATE equipment SET status = 'broken' WHERE equipment_id = ...
+                                      ^
+ROLLBACK;
+ROLLBACK
+-- C6. NOT NULL: sprzęt bez wymaganej daty zakupu
+--     Oczekiwane: ERROR: null value in column "purchase_date" ... violates not-null constraint
+BEGIN;
+BEGIN
+INSERT INTO equipment (name, category, manufacturer, serial_number, daily_rate)
+VALUES ('Testowy laptop', 'laptop', 'Test', 'TEST-NOT-NULL', 10.00);
+psql:sql/03_queries.sql:196: ERROR:  null value in column "purchase_date" of relation "equipment" violates not-null constraint
+DETAIL:  Failing row contains (151, Testowy laptop, laptop, Test, TEST-NOT-NULL, null, 10.00, 0.00, available, null).
+ROLLBACK;
+ROLLBACK
+-- C7. DEFAULT i sekwencja (setval): nowy klient bez id i bez daty rejestracji
+--     Oczekiwane: customer_id = 201, registration_date = dzisiejsza data
+BEGIN;
+BEGIN
+INSERT INTO customers (first_name, last_name, address, phone_number, email)
+VALUES ('Jan', 'Testowy', 'ul. Testowa 1, 00-001 Warszawa', '123456789',
+        'jan.testowy@example.com')
+RETURNING customer_id, registration_date;
+ customer_id | registration_date 
+-------------+-------------------
+         202 | 2026-12-03
+(1 row)
+
+INSERT 0 1
+ROLLBACK;
+ROLLBACK
+-- C8. Brak warunków CHECK (dodawane 10.12): ujemna kwota płatności
+--     na razie PRZECHODZI. 10.12 ten sam test powinien zwrócić ERROR.
+--     Oczekiwane teraz: INSERT 0 1
+BEGIN;
+BEGIN
+INSERT INTO payments (rental_id, amount, method, type)
+VALUES (1, -5.00, 'cash', 'penalty');
+INSERT 0 1
+ROLLBACK;
+ROLLBACK
+-- =====================================================================
+-- D. ZAPYTANIA ANALITYCZNE (baza w praktyce)
+-- =====================================================================
+-- D1. Wypożyczenia w toku po terminie: kto przetrzymuje sprzęt
+SELECT r.rental_id,
+       c.first_name || ' ' || c.last_name AS klient,
+       c.phone_number,
+       r.due_date,
+       DATE '2026-11-26' - r.due_date AS dni_po_terminie
+FROM rentals r
+JOIN customers c USING (customer_id)
+WHERE r.return_date IS NULL
+  AND NOT r.is_cancelled
+  AND r.due_date < DATE '2026-11-26'
+ORDER BY dni_po_terminie DESC;
+ rental_id |       klient        | phone_number |  due_date  | dni_po_terminie 
+-----------+---------------------+--------------+------------+-----------------
+       925 | Lidia Kołak         | 539849367    | 2026-10-19 |              38
+       944 | Dawid Steuer        | 574619590    | 2026-10-24 |              33
+       937 | Sylwia Wasążnik     | +48504637572 | 2026-11-03 |              23
+       978 | Norbert Kordus      | 663682022    | 2026-11-11 |              15
+       980 | Sebastian Matyjasek | +48326442674 | 2026-11-14 |              12
+       982 | Marianna Durlik     | 882900523    | 2026-11-15 |              11
+       985 | Norbert Kordus      | 663682022    | 2026-11-19 |               7
+(7 rows)
+
+-- D2. Przychód miesięcznie: opłaty za wypożyczenie i kary
+SELECT to_char(date_trunc('month', payment_date), 'YYYY-MM') AS miesiac,
+       sum(amount) FILTER (WHERE type = 'rental_fee') AS oplaty,
+       sum(amount) FILTER (WHERE type = 'penalty')    AS kary
+FROM payments
+GROUP BY 1
+ORDER BY 1;
+ miesiac |  oplaty  |   kary   
+---------+----------+----------
+ 2024-11 |  4795.00 |   202.50
+ 2024-12 | 33055.00 | 15337.50
+ 2025-01 | 27605.00 |  8842.50
+ 2025-02 | 22695.00 |  6960.00
+ 2025-03 | 31465.00 |  6172.50
+ 2025-04 | 33205.00 | 21870.00
+ 2025-05 | 33190.00 | 17385.00
+ 2025-06 | 27140.00 |  7125.00
+ 2025-07 | 33490.00 | 16050.00
+ 2025-08 | 42300.00 |  9090.00
+ 2025-09 | 31040.00 | 15075.00
+ 2025-10 | 30645.00 | 17340.00
+ 2025-11 | 29015.00 |  9375.00
+ 2025-12 | 38435.00 | 18247.50
+ 2026-01 | 26395.00 |  2295.00
+ 2026-02 | 22180.00 |  3682.50
+ 2026-03 | 22900.00 |  5317.50
+ 2026-04 | 36705.00 | 11460.00
+ 2026-05 | 27355.00 | 13740.00
+ 2026-06 | 16945.00 | 14242.50
+ 2026-07 | 18255.00 |  8857.50
+ 2026-08 | 27200.00 |  9105.00
+ 2026-09 | 22650.00 |  4252.50
+ 2026-10 | 36030.00 |  2557.50
+ 2026-11 | 31065.00 |  7575.00
+(25 rows)
+
+-- D3. Liczba pozycji i przychód wg kategorii sprzętu
+SELECT e.category AS kategoria,
+       count(*) AS pozycje,
+       sum(ri.daily_rate * (r.due_date - r.rental_date::date)) AS przychod
+FROM rental_items ri
+JOIN rentals r USING (rental_id)
+JOIN equipment e USING (equipment_id)
+WHERE NOT ri.is_cancelled AND NOT r.is_cancelled
+GROUP BY e.category
+ORDER BY przychod DESC;
+ kategoria | pozycje | przychod  
+-----------+---------+-----------
+ drone     |     271 | 221390.00
+ camera    |     347 | 200510.00
+ projector |     380 | 142075.00
+ laptop    |     321 |  92945.00
+ console   |     295 |  48835.00
+(5 rows)
+
+-- D4. TOP 5 najczęściej wypożyczanych modeli
+SELECT e.manufacturer AS producent, e.name AS model, count(*) AS ile_razy
+FROM rental_items ri
+JOIN equipment e USING (equipment_id)
+WHERE NOT ri.is_cancelled
+GROUP BY e.manufacturer, e.name
+ORDER BY ile_razy DESC
+LIMIT 5;
+ producent |    model    | ile_razy 
+-----------+-------------+----------
+ Epson     | EF-12       |      172
+ Canon     | EOS R6      |      130
+ BenQ      | TH685       |      118
+ Nintendo  | Switch OLED |      118
+ Sony      | Alpha 7 III |      114
+(5 rows)
+
+-- D5. TOP 10 klientów wg wydanej kwoty (opłaty + kary, bez kaucji)
+SELECT c.customer_id,
+       c.first_name || ' ' || c.last_name AS klient,
+       CASE WHEN c.nip IS NULL THEN 'prywatny' ELSE 'firma' END AS typ,
+       sum(p.amount) AS wydane
+FROM payments p
+JOIN rentals r USING (rental_id)
+JOIN customers c USING (customer_id)
+WHERE p.type IN ('rental_fee', 'penalty')
+GROUP BY c.customer_id
+ORDER BY wydane DESC
+LIMIT 10;
+ customer_id |       klient        |   typ    |  wydane  
+-------------+---------------------+----------+----------
+           2 | Adam Wypchło        | prywatny | 40100.00
+           1 | Melania Wojsa       | prywatny | 30892.50
+           6 | Sara Flaga          | firma    | 25825.00
+           7 | Kornelia Galuba     | prywatny | 25115.00
+          31 | Sylwia Wasążnik     | prywatny | 24500.00
+           3 | Artur Nazarko       | prywatny | 22905.00
+          11 | Karol Buława        | prywatny | 22552.50
+          10 | Krzysztof Majerczyk | prywatny | 17810.00
+          62 | Lidia Kołak         | prywatny | 17612.50
+          24 | Maurycy Skwira      | prywatny | 17415.00
+(10 rows)
+
+-- D6. Klienci firmowi i prywatni: liczba klientów i wypożyczeń
+SELECT CASE WHEN c.nip IS NULL THEN 'prywatni' ELSE 'firmy' END AS grupa,
+       count(DISTINCT c.customer_id) AS klienci,
+       count(r.rental_id) AS wypozyczenia
+FROM customers c
+LEFT JOIN rentals r USING (customer_id)
+GROUP BY 1;
+  grupa   | klienci | wypozyczenia 
+----------+---------+--------------
+ firmy    |      40 |          187
+ prywatni |     160 |          813
+(2 rows)
+
+-- D7. Udział metod płatności
+SELECT method AS metoda,
+       count(*) AS liczba,
+       round(100.0 * count(*) / sum(count(*)) OVER (), 1) AS procent
+FROM payments
+GROUP BY method
+ORDER BY liczba DESC;
+    metoda     | liczba | procent 
+---------------+--------+---------
+ card          |   1424 |    46.5
+ blik          |    789 |    25.7
+ bank_transfer |    432 |    14.1
+ cash          |    420 |    13.7
+(4 rows)
+
+-- D8. Punktualność zwrotów i łączna suma kar
+SELECT count(*) FILTER (WHERE return_date::date <= due_date) AS w_terminie,
+       count(*) FILTER (WHERE return_date::date >  due_date) AS po_terminie,
+       (SELECT sum(penalty) FROM rental_items) AS suma_kar
+FROM rentals
+WHERE return_date IS NOT NULL;
+ w_terminie | po_terminie | suma_kar  
+------------+-------------+-----------
+        773 |         181 | 252157.50
+(1 row)
+
+-- D9. Aktualny stan sprzętu wg kategorii
+SELECT category AS kategoria,
+       count(*) FILTER (WHERE status = 'available')   AS dostepne,
+       count(*) FILTER (WHERE status = 'rented')      AS wypozyczone,
+       count(*) FILTER (WHERE status = 'maintenance') AS serwis,
+       count(*) FILTER (WHERE status = 'retired')     AS wycofane
+FROM equipment
+GROUP BY category
+ORDER BY category;
+ kategoria | dostepne | wypozyczone | serwis | wycofane 
+-----------+----------+-------------+--------+----------
+ camera    |       23 |           5 |      1 |        1
+ console   |       20 |           6 |      2 |        2
+ drone     |       26 |           3 |      1 |        0
+ laptop    |       23 |           4 |      2 |        1
+ projector |       25 |           3 |      1 |        1
+(5 rows)
+
