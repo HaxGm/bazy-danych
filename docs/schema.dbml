@@ -61,10 +61,9 @@ Table rentals {
   customer_id integer [not null]
   rental_date timestamp(0) [not null, default: `now()`]
   due_date date [not null, note: 'późniejsza niż rental_date; po przekroczeniu naliczana kara']
-  return_date timestamp(0) [null, note: 'nie wcześniejsza niż rental_date; NULL dopóki sprzęt nie wróci']
-  is_cancelled boolean [not null, default: false, note: 'anulowane nie może mieć return_date']
+  is_cancelled boolean [not null, default: false, note: 'anulowanie wypożyczenia anuluje wszystkie jego pozycje']
 
-  Note: 'Wypożyczenie – pakiet, może zawierać wiele egzemplarzy'
+  Note: 'Wypożyczenie – pakiet, może zawierać wiele egzemplarzy. Zwrot jest zapisywany osobno dla każdej pozycji (rental_items.return_date); wypożyczenie jest zamknięte, gdy wróciły wszystkie nieanulowane pozycje'
 }
 
 Table rental_items {
@@ -73,9 +72,10 @@ Table rental_items {
   equipment_id integer [not null]
   daily_rate numeric(10,2) [not null, note: '> 0; stawka zapisana w chwili wypożyczenia']
   deposit numeric(10,2) [not null, default: 0, note: '>= 0; kaucja zapisana w chwili wypożyczenia']
-  penalty numeric(10,2) [null, note: '>= 0; naliczana automatycznie przy zwrocie: dni opóźnienia × daily_rate × 1,5; 0 przy zwrocie w terminie, NULL przed zwrotem lub dla anulowanej pozycji']
-  return_notes varchar(500) [null, note: 'np. uszkodzenia']
-  is_cancelled boolean [not null, default: false]
+  return_date timestamp(0) [null, note: 'nie wcześniejsza niż rentals.rental_date; NULL dopóki egzemplarz nie wróci; pozycje mogą wracać w różnym czasie']
+  penalty numeric(10,2) [null, note: '>= 0; naliczana automatycznie przy zwrocie pozycji: dni opóźnienia (return_date względem rentals.due_date) × daily_rate × 1,5; 0 przy zwrocie w terminie; NULL wtedy i tylko wtedy, gdy return_date jest NULL']
+  return_notes varchar(500) [null, note: 'np. uszkodzenia; tylko dla zwróconej pozycji']
+  is_cancelled boolean [not null, default: false, note: 'anulowana pozycja nie ma return_date']
 
   indexes {
     (rental_id, equipment_id) [unique]

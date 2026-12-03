@@ -91,15 +91,17 @@ Przechowuje informacje o sprzęcie. Jeden rekord oznacza jeden egzemplarz urząd
 ### `rentals`
 
 Przechowuje informacje o wypożyczeniach klientów. Jedno wypożyczenie może obejmować wiele egzemplarzy sprzętu.
+Zwrot zapisywany jest osobno dla każdej pozycji (`rental_items.return_date`), bo egzemplarze z jednego
+wypożyczenia mogą wracać w różnym czasie. Wypożyczenie jest zakończone, gdy wróciły wszystkie jego
+nieanulowane pozycje, a datą zakończenia jest data zwrotu ostatniej z nich.
 
 | Nazwa kolumny | Opis | Typ | Warunki |
 | --- | --- | --- | --- |
 | `rental_id` | Unikalny identyfikator wypożyczenia. | `integer` | `PRIMARY KEY`, autoinkrementacja |
 | `customer_id` | Identyfikator klienta, który wypożycza sprzęt. | `integer` | `NOT NULL`, `FOREIGN KEY` do `customers.customer_id`, `ON DELETE RESTRICT` |
 | `rental_date` | Data i godzina wypożyczenia. | `timestamp(0)` | `NOT NULL`, `DEFAULT now()` |
-| `due_date` | Planowana data zwrotu sprzętu. Po jej przekroczeniu naliczana jest kara. | `date` | `NOT NULL`, `CHECK (due_date > rental_date::date)` |
-| `return_date` | Faktyczna data i godzina zwrotu. Wartość `NULL` oznacza, że sprzęt jeszcze nie wrócił. Wpisanie daty przywraca sprzęt do stanu `available` i nalicza karę za spóźnienie. | `timestamp(0)` | Dopuszcza `NULL`, `CHECK (return_date >= rental_date)` |
-| `is_cancelled` | Informacja, czy wypożyczenie zostało anulowane. Anulowanie wypożyczenia anuluje jego pozycje i zwalnia sprzęt. | `boolean` | `NOT NULL`, `DEFAULT false`, anulowane wypożyczenie nie może mieć `return_date` |
+| `due_date` | Planowana data zwrotu sprzętu, wspólna dla wszystkich pozycji. Za pozycję zwróconą po tej dacie naliczana jest kara. | `date` | `NOT NULL`, `CHECK (due_date > rental_date::date)` |
+| `is_cancelled` | Informacja, czy wypożyczenie zostało anulowane. Anulowanie wypożyczenia anuluje wszystkie jego pozycje i zwalnia sprzęt. | `boolean` | `NOT NULL`, `DEFAULT false`, wszystkie pozycje anulowanego wypożyczenia są anulowane |
 
 ### `rental_items`
 
@@ -112,9 +114,10 @@ Przechowuje pozycje wypożyczenia: egzemplarze sprzętu, stawki i kary. Łączy 
 | `equipment_id` | Identyfikator wypożyczonego egzemplarza sprzętu. Dodać można tylko sprzęt w stanie `available`; po dodaniu jego stan zmienia się na `rented`. | `integer` | `NOT NULL`, `FOREIGN KEY` do `equipment.equipment_id`, `ON DELETE RESTRICT`, `UNIQUE (rental_id, equipment_id)` |
 | `daily_rate` | Stawka za dobę zapisana w chwili wypożyczenia. Późniejsza zmiana cennika nie zmienia rozliczenia. | `numeric(10,2)` | `NOT NULL`, `CHECK (daily_rate > 0)` |
 | `deposit` | Kaucja zapisana w chwili wypożyczenia. | `numeric(10,2)` | `NOT NULL`, `DEFAULT 0`, `CHECK (deposit >= 0)` |
-| `penalty` | Kara za spóźnienie, naliczana automatycznie przy zwrocie za każdy rozpoczęty dzień po `due_date`, w wysokości 1,5 × `daily_rate` danej pozycji (kara = liczba dni opóźnienia × `daily_rate` × 1,5). Zwrot w terminie daje `0`; `NULL` oznacza, że sprzęt jeszcze nie wrócił albo pozycja jest anulowana. | `numeric(10,2)` | Dopuszcza `NULL`, `CHECK (penalty >= 0)` |
-| `return_notes` | Uwagi przy zwrocie, np. uszkodzenia. | `varchar(500)` | Dopuszcza `NULL` |
-| `is_cancelled` | Informacja, czy pozycja została anulowana. Anulowanie pojedynczej pozycji zwalnia tylko przypisany jej sprzęt. | `boolean` | `NOT NULL`, `DEFAULT false` |
+| `return_date` | Faktyczna data i godzina zwrotu egzemplarza. Wartość `NULL` oznacza, że egzemplarz jeszcze nie wrócił. Pozycje jednego wypożyczenia mogą wracać w różnym czasie. Wpisanie daty przywraca sprzęt do stanu `available` i nalicza karę za spóźnienie tej pozycji. | `timestamp(0)` | Dopuszcza `NULL`, nie wcześniejsza niż `rentals.rental_date`, anulowana pozycja nie może mieć `return_date` |
+| `penalty` | Kara za spóźnienie, naliczana automatycznie przy zwrocie pozycji za każdy rozpoczęty dzień po `rentals.due_date`, w wysokości 1,5 × `daily_rate` danej pozycji (kara = liczba dni opóźnienia × `daily_rate` × 1,5). Zwrot w terminie daje `0`; `NULL` oznacza, że pozycja jeszcze nie wróciła albo jest anulowana. | `numeric(10,2)` | Dopuszcza `NULL`, `CHECK (penalty >= 0)`, `NULL` dokładnie wtedy, gdy `return_date` jest `NULL` |
+| `return_notes` | Uwagi przy zwrocie pozycji, np. uszkodzenia. | `varchar(500)` | Dopuszcza `NULL`, wypełniane tylko dla zwróconej pozycji |
+| `is_cancelled` | Informacja, czy pozycja została anulowana, czyli usunięta z wypożyczenia przed wydaniem sprzętu. Anulowanie nie jest zwrotem: anulowana pozycja nie jest rozliczana i nie ma daty zwrotu. Anulowanie pojedynczej pozycji zwalnia tylko przypisany jej sprzęt. | `boolean` | `NOT NULL`, `DEFAULT false` |
 
 ### `payments`
 
@@ -140,8 +143,8 @@ są stałymi w `scripts/common.py`.
 | `customers` | 200 |
 | `equipment` | 150 |
 | `rentals` | 1000 |
-| `rental_items` | 1706 |
-| `payments` | 3065 |
+| `rental_items` | 1724 |
+| `payments` | 3038 |
 
 ### Klienci
 
@@ -158,7 +161,7 @@ są stałymi w `scripts/common.py`.
 - Data zakupu jest losowa z trzech lat przed datą odniesienia.
 - Przez całą historię wszystkie egzemplarze są w obiegu. Statusy odpowiadają stanowi na dzień
   odniesienia i są nadawane dopiero po wygenerowaniu wypożyczeń:
-  - `rented`: egzemplarze w otwartych wypożyczeniach,
+  - `rented`: egzemplarze z niezwróconych, nieanulowanych pozycji (`return_date = NULL`),
   - `maintenance` (około 5%) i `retired` (około 3%): losowane spośród pozostałych, więc nie mają
     otwartego wypożyczenia, a ich historia kończy się zwrotem,
   - `available`: reszta.
@@ -172,7 +175,11 @@ są stałymi w `scripts/common.py`.
 - Około 5% wypożyczeń jest anulowanych: wszystkie ich pozycje są anulowane, nie mają daty zwrotu
   ani płatności. W około 8% pozostałych wypożyczeń z co najmniej dwiema pozycjami anulowana jest jedna pozycja.
 - Około 20% zwrotów jest spóźnionych o 1–10 dni; pozostałe wracają najpóźniej w dniu `due_date`.
-- Wypożyczenie jest otwarte (`return_date = NULL`), jeśli planowany zwrot wypada po dacie
+- W około 15% wypożyczeń z co najmniej dwiema nieanulowanymi pozycjami część pozycji (co najmniej
+  jedna, ale nie wszystkie) wraca wcześniej niż reszta, najwcześniej dzień po wypożyczeniu.
+  Zdarza się to także w wypożyczeniach otwartych: część sprzętu już wróciła, reszta jeszcze nie.
+  Egzemplarz zwrócony wcześniej można od razu wypożyczyć ponownie.
+- Wypożyczenie jest otwarte (któraś nieanulowana pozycja ma `return_date = NULL`), jeśli planowany zwrot wypada po dacie
   odniesienia. Dodatkowo około 10% wypożyczeń z ostatnich 45 dni nie zostało jeszcze zwróconych,
   część z nich jest przetrzymana po `due_date`.
 - Przy około 15% zwróconych pozycji zapisano uwagę o stanie sprzętu (`return_notes`).
@@ -185,10 +192,12 @@ Płatności dotyczą tylko nieanulowanych wypożyczeń, a kwoty liczone są z ni
 | --- | --- | --- |
 | `rental_fee` | suma `daily_rate` pozycji × planowana liczba dni (`due_date` − dzień wypożyczenia) | przy wypożyczeniu |
 | `deposit` | suma kaucji pozycji | przy wypożyczeniu |
-| `deposit_refund` | cała wpłacona kaucja | przy zwrocie |
-| `penalty` | suma kar pozycji, tylko gdy jest większa od zera | przy zwrocie |
+| `deposit_refund` | suma kaucji zwracanych pozycji | przy zwrocie pozycji |
+| `penalty` | suma kar zwracanych pozycji, tylko gdy jest większa od zera | przy zwrocie pozycji |
 
-- Opłata obejmuje cały planowany okres; wcześniejszy zwrot nie obniża ceny.
+- Pozycje zwrócone w tej samej chwili rozliczane są jedną płatnością `deposit_refund` i jedną `penalty`.
+  Gdy pozycje wracają w różnym czasie, wypożyczenie ma kilka takich płatności.
+- Opłata obejmuje cały planowany okres; wcześniejszy zwrot, także pojedynczej pozycji, nie obniża ceny.
 - Kaucja jest zwracana w całości, także gdy przy zwrocie zapisano uwagę o uszkodzeniu (uproszczenie).
 - Kara wynosi dni opóźnienia × `daily_rate` × 1,5. Opłata `rental_fee` obejmuje tylko planowany
   okres, więc bez mnożnika dzień spóźnienia kosztowałby tyle samo co zwykły dzień wypożyczenia
