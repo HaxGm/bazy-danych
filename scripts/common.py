@@ -1,11 +1,25 @@
-"""Wspólne elementy generatora danych: ziarno, Faker, kolumny tabel i pomocnicze funkcje SQL.
+"""Wspólne elementy generatorów danych.
 
-Kontrakt dla wszystkich gen_*.py:
-- każda funkcja zwraca listę słowników,
-- klucze słownika to nazwy kolumn z COLUMNS (dodatkowe klucze są ignorowane przy zapisie),
-- id nadajemy jawnie: 1, 2, 3, ... (np. "customer_id": 1),
-- kwoty jako Decimal (funkcja money), daty jako date, znaczniki czasu jako datetime.
+## Kontrakt danych
+
+Generatory zwracają rekordy jako listy słowników, a klucze słowników
+odpowiadają nazwom kolumn w `COLUMNS`. Funkcje wyższego poziomu mogą
+łączyć te listy w krotki lub słowniki. Identyfikatory są nadawane jawnie
+od 1. Kwoty mają typ `Decimal`, daty typ `date`, a znaczniki czasu typ
+`datetime`.
+
+## Powtarzalność
+
+`SEED` i `TODAY` są stałe. `reset_random` przywraca wspólny stan generatorów
+losowych i pozwala otrzymać te same dane przy kolejnych uruchomieniach.
+
+## Zapis SQL
+
+`sql_literal`, `sql_insert` i `sql_setval` przygotowują tekst poleceń SQL
+dla tabel opisanych w `COLUMNS`. Kwoty są zaokrąglane przez `money`.
 """
+
+__docformat__ = "google"
 
 import random
 from datetime import date, datetime
@@ -14,19 +28,31 @@ from decimal import Decimal, ROUND_HALF_UP
 from faker import Faker
 
 SEED = 676767
+"""Ziarno używane do inicjalizacji generatorów losowych."""
 
 # Stała "dzisiejsza" data, żeby dane nie zmieniały się w zależności od dnia uruchomienia.
 TODAY = date(2026, 11, 26)
+"""Stała data odniesienia używana we wszystkich generatorach."""
 
 # Firma działa dwa lata; klienci i wypożyczenia nie mogą być wcześniejsze.
 BUSINESS_START = date(2024, 11, 26)
+"""Data rozpoczęcia działalności firmy."""
 
 fake = Faker("pl_PL")
+"""Wspólny generator danych fikcyjnych w lokalizacji polskiej."""
+
 rng = random.Random()
+"""Wspólny generator liczb pseudolosowych."""
 
 
 def reset_random() -> None:
-    """Ustawia fake i rng na stan początkowy (ziarno SEED), żeby dane były powtarzalne."""
+    """Przywraca początkowy stan wspólnych generatorów losowych.
+
+    Notes:
+        Czyści pamięć unikalnych wartości Faker, ustawia ziarno `SEED`
+        dla `fake` i `rng`, a następnie umożliwia powtarzalne generowanie
+        tych samych danych.
+    """
     fake.unique.clear()
     fake.seed_instance(SEED)
     rng.seed(SEED)
@@ -55,26 +81,53 @@ COLUMNS = {
         "payment_id", "rental_id", "payment_date", "amount", "method", "type",
     ],
 }
+"""Nazwy kolumn każdej tabeli w kolejności używanej przy zapisie SQL."""
 
 # Kolumna klucza głównego każdej tabeli (potrzebna do setval).
 PRIMARY_KEYS = {table: cols[0] for table, cols in COLUMNS.items()}
+"""Nazwa klucza głównego dla każdej tabeli z `COLUMNS`."""
 
 # Wartości typów wyliczeniowych.
 EQUIPMENT_STATUSES = ["available", "rented", "maintenance", "retired"]
+"""Dozwolone statusy sprzętu."""
+
 PAYMENT_METHODS = ["cash", "card", "bank_transfer", "blik"]
+"""Dozwolone sposoby płatności."""
+
 PAYMENT_TYPES = ["rental_fee", "deposit", "deposit_refund", "penalty"]
+"""Dozwolone rodzaje płatności."""
 
 # Kara za każdy dzień spóźnienia: daily_rate * PENALTY_MULTIPLIER (na pozycję).
 PENALTY_MULTIPLIER = Decimal("1.5")
+"""Mnożnik stawki dziennej używany przy naliczaniu kary za spóźnienie."""
 
 
 def money(value) -> Decimal:
-    """Zaokrągla kwotę do 2 miejsc po przecinku."""
+    """Normalizuje kwotę do dwóch miejsc po przecinku.
+
+    Args:
+        value: Wartość liczbowa albo tekstowa możliwa do przekazania do
+            `Decimal`.
+
+    Returns:
+        Kwota typu `Decimal` zaokrąglona metodą `ROUND_HALF_UP`.
+    """
     return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def sql_literal(value) -> str:
-    """Zamienia wartość Pythona na literał SQL."""
+    """Konwertuje obsługiwaną wartość Pythona na literał SQL.
+
+    Args:
+        value: Wartość `None`, logiczna, liczbowa, datowa albo tekstowa.
+
+    Returns:
+        Tekst literału SQL. Tekst jest zabezpieczany przez podwojenie
+        apostrofów, a liczby zmiennoprzecinkowe są zaokrąglane przez `money`.
+
+    Raises:
+        TypeError: Gdy typ wartości nie jest obsługiwany.
+    """
     if value is None:
         return "NULL"
     if isinstance(value, bool):
@@ -93,7 +146,29 @@ def sql_literal(value) -> str:
 
 
 def sql_insert(table: str, rows: list[dict], batch_size: int = 500) -> str:
-    """Zamienia listę słowników na INSERT INTO ... VALUES ... (po batch_size wierszy)."""
+    """Tworzy polecenia INSERT dla wierszy jednej tabeli.
+
+    Args:
+        table: Nazwa tabeli z `COLUMNS`.
+        rows: Rekordy zapisane jako słowniki. Przy zapisie używane są
+            wyłącznie kolumny zadeklarowane dla tabeli. Brakujące klucze
+            są zapisywane jako SQL `NULL`, a dodatkowe klucze są pomijane.
+        batch_size: Maksymalna liczba wierszy w jednym poleceniu INSERT.
+            Wartość musi być dodatnia, jeśli lista `rows` nie jest pusta.
+
+    Returns:
+        Tekst z jednym lub kilkoma poleceniami INSERT. Dla pustej listy
+        zwracany jest komentarz informujący o braku danych.
+
+    Raises:
+        KeyError: Gdy `rows` nie jest puste, a `table` nie występuje
+            w `COLUMNS`.
+        ValueError: Gdy `rows` nie jest puste, a `batch_size` wynosi zero.
+
+    Notes:
+        `batch_size` powinien być dodatni. Ujemna wartość nie tworzy
+        żadnych poleceń INSERT.
+    """
     if not rows:
         return f"-- {table}: brak danych\n"
 
@@ -112,7 +187,18 @@ def sql_insert(table: str, rows: list[dict], batch_size: int = 500) -> str:
 
 
 def sql_setval(table: str) -> str:
-    """Ustawia sekwencję klucza głównego na MAX(id), żeby kolejne INSERT-y bez id nie kolidowały."""
+    """Tworzy polecenie ustawiające sekwencję klucza głównego tabeli.
+
+    Args:
+        table: Nazwa tabeli występującej w `PRIMARY_KEYS`.
+
+    Returns:
+        Polecenie PostgreSQL `setval`, które ustawia sekwencję na
+        maksymalny istniejący identyfikator.
+
+    Raises:
+        KeyError: Gdy `table` nie występuje w `PRIMARY_KEYS`.
+    """
     pk = PRIMARY_KEYS[table]
     return (
         f"SELECT setval(pg_get_serial_sequence('{table}', '{pk}'), "
