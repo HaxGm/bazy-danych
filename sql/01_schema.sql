@@ -52,7 +52,6 @@ CREATE TABLE rentals (
                  REFERENCES customers (customer_id) ON DELETE RESTRICT,
     rental_date  timestamp(0) NOT NULL DEFAULT now(),
     due_date     date         NOT NULL,
-    return_date  timestamp(0),                      -- NULL, dopóki sprzęt nie wróci
     is_cancelled boolean      NOT NULL DEFAULT false
 );
 
@@ -65,7 +64,8 @@ CREATE TABLE rental_items (
                    REFERENCES equipment (equipment_id) ON DELETE RESTRICT,
     daily_rate     numeric(10,2) NOT NULL,          -- stawka z chwili wypożyczenia
     deposit        numeric(10,2) NOT NULL DEFAULT 0, -- kaucja z chwili wypożyczenia
-    penalty        numeric(10,2),                   -- naliczana przy zwrocie
+    return_date    timestamp(0),                    -- NULL, dopóki egzemplarz nie wróci
+    penalty        numeric(10,2),                   -- naliczana przy zwrocie pozycji
     return_notes   varchar(500),
     is_cancelled   boolean       NOT NULL DEFAULT false,
 

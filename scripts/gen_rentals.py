@@ -1,11 +1,13 @@
 """Wypożyczenia, pozycje wypożyczeń i płatności."""
 
+from collections import defaultdict
 from datetime import datetime, time, timedelta
 
 from common import BUSINESS_START, PAYMENT_METHODS, PENALTY_MULTIPLIER, TODAY, money, rng
 
 P_CANCELLED = 0.05
 P_ITEM_CANCELLED = 0.08
+P_PARTIAL_RETURN = 0.15
 P_LATE = 0.20
 P_NOTE = 0.15
 OPEN_WINDOW_DAYS = 45
@@ -34,6 +36,17 @@ def _random_datetime_on(day) -> datetime:
     return datetime.combine(day, time(rng.randint(9, 18), rng.randint(0, 59)))
 
 
+def _early_return(rental_date: datetime, end: datetime) -> datetime | None:
+    """Zwrot pozycji przed resztą wypożyczenia: w godzinach pracy, najwcześniej dzień
+    po wypożyczeniu i ściśle przed end; None, gdy w tym przedziale nie ma takiej chwili."""
+    first_day = rental_date.date() + timedelta(days=1)
+    last_day = (end - timedelta(minutes=1)).date()
+    if first_day > last_day:
+        return None
+    moment = _random_datetime_on(first_day + timedelta(days=rng.randint(0, (last_day - first_day).days)))
+    return moment if moment < end else None
+
+
 def _rental_dates(
     n: int, equipment: list[dict], customers: list[dict]
 ) -> list[datetime]:
@@ -59,9 +72,12 @@ def generate_rentals(
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """Zwraca (rentals, rental_items, payments); klucze jak w COLUMNS, id = 1, 2, 3, ...
 
+    Datę zwrotu ma każda pozycja osobno (rental_items.return_date); w części
+    wypożyczeń niektóre pozycje wracają wcześniej niż reszta.
+
     Cały sprzęt traktuje jako będący w obiegu przez całą historię (statusy
     "maintenance" i "retired" nadaje później assign_final_statuses). Na koniec
-    egzemplarzom z otwartych wypożyczeń ustawia status "rented".
+    egzemplarzom z niezwróconych pozycji ustawia status "rented".
 
     Zawsze generuje dokładnie n wypożyczeń albo zgłasza ValueError, gdy któreś
     nie ma klienta lub wolnego sprzętu (wtedy trzeba zmienić dane wejściowe).
@@ -90,7 +106,8 @@ def generate_rentals(
         due_date = rental_date.date() + timedelta(days=duration)
         is_cancelled = rng.random() < P_CANCELLED
 
-        return_date = None
+        # zwrot ostatniej pozycji; None = wypożyczenie otwarte (albo anulowane)
+        final_return = None
         if not is_cancelled:
             if rng.random() < P_LATE:
                 return_day = due_date + timedelta(days=rng.randint(1, 10))
@@ -99,10 +116,8 @@ def generate_rentals(
             planned_return = _random_datetime_on(return_day)
 
             recent = (TODAY - rental_date.date()).days <= OPEN_WINDOW_DAYS
-            if planned_return >= NOW or (recent and rng.random() < P_OPEN):
-                return_date = None
-            else:
-                return_date = planned_return
+            if planned_return < NOW and not (recent and rng.random() < P_OPEN):
+                final_return = planned_return
 
         # wolne są egzemplarze, które już wróciły (None = wciąż wypożyczony)
         candidates = [eid for eid, ff in free_from.items() if ff is not None and ff <= rental_date]
@@ -122,7 +137,6 @@ def generate_rentals(
             "customer_id": customer["customer_id"],
             "rental_date": rental_date,
             "due_date": due_date,
-            "return_date": return_date,
             "is_cancelled": is_cancelled,
         })
 
@@ -130,15 +144,24 @@ def generate_rentals(
         if not is_cancelled and k >= 2 and rng.random() < P_ITEM_CANCELLED:
             cancelled_item = rng.choice(chosen)
 
+        # data zwrotu każdej aktywnej pozycji; część może wrócić przed resztą
+        active = [eid for eid in chosen if not is_cancelled and eid != cancelled_item]
+        returns = {eid: final_return for eid in active}
+        if len(active) >= 2 and rng.random() < P_PARTIAL_RETURN:
+            end = final_return or NOW
+            for eid in rng.sample(active, rng.randint(1, len(active) - 1)):
+                returns[eid] = _early_return(rental_date, end) or final_return
+
         for eid in chosen:
             eq = by_id[eid]
-            item_cancelled = is_cancelled or eid == cancelled_item
+            item_cancelled = eid not in returns
+            return_date = returns.get(eid)
             daily_rate = money(eq["daily_rate"])
             deposit = money(eq["deposit"])
 
             penalty = None
             return_notes = None
-            if not item_cancelled and return_date is not None:
+            if return_date is not None:
                 days_late = max(0, (return_date.date() - due_date).days)
                 penalty = money(days_late * daily_rate * PENALTY_MULTIPLIER)
                 if rng.random() < P_NOTE:
@@ -153,6 +176,7 @@ def generate_rentals(
                 "equipment_id": eid,
                 "daily_rate": daily_rate,
                 "deposit": deposit,
+                "return_date": return_date,
                 "penalty": penalty,
                 "return_notes": return_notes,
                 "is_cancelled": item_cancelled,
@@ -169,7 +193,10 @@ def generate_rentals(
 
 def generate_payments(rentals: list[dict], items: list[dict]) -> list[dict]:
     """Płatności spójne z wypożyczeniami (tylko nieanulowane wypożyczenia):
-    rental_fee i deposit przy rental_date, deposit_refund i penalty przy return_date."""
+    rental_fee i deposit przy rental_date, deposit_refund i penalty przy zwrocie pozycji.
+
+    Pozycje zwrócone w tej samej chwili rozlicza jedną płatnością każdego typu.
+    """
     payments: list[dict] = []
     items_by_rental: dict[int, list[dict]] = {}
     for it in items:
@@ -197,9 +224,14 @@ def generate_payments(rentals: list[dict], items: list[dict]) -> list[dict]:
         pay(r["rental_date"], sum(it["daily_rate"] for it in active) * days, "rental_fee")
         pay(r["rental_date"], deposit, "deposit")
 
-        if r["return_date"] is not None:
-            pay(r["return_date"], deposit, "deposit_refund")
-            pay(r["return_date"], sum(it["penalty"] for it in active), "penalty",
+        returned: dict[datetime, list[dict]] = defaultdict(list)
+        for it in active:
+            if it["return_date"] is not None:
+                returned[it["return_date"]].append(it)
+        for when in sorted(returned):
+            group = returned[when]
+            pay(when, sum(it["deposit"] for it in group), "deposit_refund")
+            pay(when, sum(it["penalty"] for it in group), "penalty",
                 rng.choices(PAYMENT_METHODS, weights=METHOD_WEIGHTS)[0])
 
     return payments
