@@ -45,12 +45,11 @@ COLUMNS = {
         "description", "daily_rate", "deposit", "status", "purchase_date",
     ],
     "rentals": [
-        "rental_id", "customer_id", "rental_date", "due_date", "return_date",
-        "is_cancelled",
+        "rental_id", "customer_id", "rental_date", "due_date", "is_cancelled",
     ],
     "rental_items": [
         "rental_item_id", "rental_id", "equipment_id", "daily_rate", "deposit",
-        "penalty", "return_notes", "is_cancelled",
+        "return_date", "penalty", "return_notes", "is_cancelled",
     ],
     "payments": [
         "payment_id", "rental_id", "payment_date", "amount", "method", "type",
