@@ -1,4 +1,18 @@
-"""Klienci"""
+"""Generator fikcyjnych klientów wypożyczalni.
+
+## Zawartość rekordów
+
+Każdy rekord zawiera dane kontaktowe, adres i datę rejestracji. Klienci
+biznesowi mają dodatkowo numer NIP, a klienci prywatni mają `nip` ustawione
+na `None`.
+
+## Dane losowe
+
+Generator korzysta ze wspólnych obiektów `fake` i `rng` z modułu `common`.
+Adresy e-mail są unikalne w obrębie jednego wywołania funkcji.
+"""
+
+__docformat__ = "google"
 
 import re
 from datetime import timedelta
@@ -6,7 +20,10 @@ from datetime import timedelta
 from common import BUSINESS_START, TODAY, fake, rng
 
 BUSINESS_SHARE = 0.2          # część klientów biznesowych (z NIP)
+"""Udział klientów losowanych jako firmy."""
+
 INTERNATIONAL_PREFIX_SHARE = 0.3  # część telefonów zapisanych z +48
+"""Udział numerów telefonu zapisywanych z prefiksem `+48`."""
 
 _POLISH_TO_ASCII = str.maketrans("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ", "acelnoszzACELNOSZZ")
 
@@ -39,10 +56,23 @@ def _email(first_name: str, last_name: str, is_business: bool, used: set[str]) -
 
 
 def generate_customers(n: int) -> list[dict]:
-    """Zwraca n klientów; klucze jak w COLUMNS["customers"], customer_id = 1..n.
+    """Generuje klientów z identyfikatorami uporządkowanymi według rejestracji.
 
-    Rejestracje obejmują okres od BUSINESS_START do TODAY włącznie.
-    Id rosną razem z registration_date (klient 1 zarejestrował się najwcześniej).
+    Args:
+        n: Liczba klientów do wygenerowania.
+
+    Returns:
+        Lista słowników zawierających `customer_id`, `first_name`,
+        `last_name`, `address`, `phone_number`, `email`, `nip` i
+        `registration_date`. Dla wartości `n` mniejszej lub równej zero
+        zwracana jest pusta lista.
+
+    Notes:
+        Daty rejestracji obejmują okres od `BUSINESS_START` do `TODAY`
+        włącznie. Rekordy są sortowane według daty rejestracji przed
+        nadaniem identyfikatorów, więc klient o najniższym identyfikatorze
+        ma najwcześniejszą datę. Około `BUSINESS_SHARE` klientów otrzymuje
+        NIP, a około `INTERNATIONAL_PREFIX_SHARE` numerów ma prefiks `+48`.
     """
     first_day = BUSINESS_START
     span_days = (TODAY - first_day).days

@@ -1,4 +1,20 @@
-"""Wypożyczenia, pozycje wypożyczeń i płatności."""
+"""Generatory wypożyczeń, ich pozycji oraz płatności.
+
+## Przepływ danych
+
+`generate_rentals` tworzy wypożyczenia i pozycje, wylicza zwroty, a na
+końcu tworzy powiązane płatności. Otwartych wypożyczeń nie uznaje za
+zwrócone. Statusy sprzętu w serwisie i wycofanego ustawia osobno
+`assign_final_statuses` z modułu `gen_equipment`.
+
+## Daty i rozliczenia
+
+Wspólna data odniesienia i generator losowy pochodzą z `common`. Zwrot
+jest rejestrowany dla każdej pozycji osobno, a kara zależy od liczby dni
+po terminie i stawki zapisanej przy pozycji.
+"""
+
+__docformat__ = "google"
 
 from collections import defaultdict
 from datetime import datetime, time, timedelta
@@ -6,17 +22,37 @@ from datetime import datetime, time, timedelta
 from common import BUSINESS_START, PAYMENT_METHODS, PENALTY_MULTIPLIER, TODAY, money, rng
 
 P_CANCELLED = 0.05
+"""Prawdopodobieństwo anulowania całego wypożyczenia."""
+
 P_ITEM_CANCELLED = 0.08
+"""Prawdopodobieństwo anulowania pozycji przy co najmniej dwóch pozycjach."""
+
 P_PARTIAL_RETURN = 0.15
+"""Prawdopodobieństwo wcześniejszego zwrotu części pozycji."""
+
 P_LATE = 0.20
+"""Prawdopodobieństwo opóźnionego zwrotu."""
+
 P_NOTE = 0.15
+"""Prawdopodobieństwo dodania uwagi do zwróconej pozycji."""
+
 OPEN_WINDOW_DAYS = 45
+"""Liczba ostatnich dni, w których mogą pojawić się dodatkowe otwarte wypożyczenia."""
+
 P_OPEN = 0.10
+"""Prawdopodobieństwo pozostawienia otwartego wypożyczenia z ostatniego okna."""
 
 ITEM_COUNT_WEIGHTS = {1: 55, 2: 25, 3: 13, 4: 7}
+"""Wagi losowania liczby pozycji w wypożyczeniu."""
+
 DURATION_DAYS = [1, 2, 3, 4, 5, 7, 10, 14]
+"""Możliwe planowane czasy wypożyczenia w dniach."""
+
 DURATION_WEIGHTS = [20, 20, 15, 10, 10, 12, 8, 5]
+"""Wagi odpowiadające kolejno wartościom z `DURATION_DAYS`."""
+
 METHOD_WEIGHTS = [15, 45, 15, 25]
+"""Wagi metod płatności w kolejności `PAYMENT_METHODS`."""
 
 RETURN_NOTES = [
     "Drobne rysy na obudowie.",
@@ -27,8 +63,10 @@ RETURN_NOTES = [
     "Zużyte śmigło, do wymiany.",
     "Sprzęt zwrócony bez oryginalnego opakowania.",
 ]
+"""Przykładowe uwagi przypisywane do zwróconych pozycji."""
 
 NOW = datetime.combine(TODAY, time(0, 0))
+"""Początek dnia odniesienia, używany do ustalania otwartych wypożyczeń."""
 
 
 def _random_datetime_on(day) -> datetime:
@@ -37,8 +75,12 @@ def _random_datetime_on(day) -> datetime:
 
 
 def _early_return(rental_date: datetime, end: datetime) -> datetime | None:
-    """Zwrot pozycji przed resztą wypożyczenia: w godzinach pracy, najwcześniej dzień
-    po wypożyczeniu i ściśle przed end; None, gdy w tym przedziale nie ma takiej chwili."""
+    """Losuje chwilę zwrotu pozycji przed resztą wypożyczenia.
+
+    Zwrot przypada w godzinach pracy, najwcześniej dzień po wypożyczeniu
+    i ściśle przed `end`. Zwraca `None`, jeśli nie uda się wylosować
+    chwili spełniającej te warunki.
+    """
     first_day = rental_date.date() + timedelta(days=1)
     last_day = (end - timedelta(minutes=1)).date()
     if first_day > last_day:
@@ -70,17 +112,37 @@ def _rental_dates(
 def generate_rentals(
     customers: list[dict], equipment: list[dict], n: int
 ) -> tuple[list[dict], list[dict], list[dict]]:
-    """Zwraca (rentals, rental_items, payments); klucze jak w COLUMNS, id = 1, 2, 3, ...
+    """Generuje wypożyczenia, pozycje oraz powiązane płatności.
 
-    Datę zwrotu ma każda pozycja osobno (rental_items.return_date); w części
-    wypożyczeń niektóre pozycje wracają wcześniej niż reszta.
+    Args:
+        customers: Rekordy klientów z identyfikatorami i datami rejestracji.
+        equipment: Rekordy egzemplarzy sprzętu z identyfikatorami, datami
+            zakupu, stawkami i kaucjami. Funkcja modyfikuje przekazane
+            słowniki: egzemplarzom z niezwróconych, nieanulowanych pozycji
+            ustawia status `rented`.
+        n: Docelowa liczba wypożyczeń.
 
-    Cały sprzęt traktuje jako będący w obiegu przez całą historię (statusy
-    "maintenance" i "retired" nadaje później assign_final_statuses). Na koniec
-    egzemplarzom z niezwróconych pozycji ustawia status "rented".
+    Returns:
+        Krotka zawierająca listę wypożyczeń, listę ich pozycji i listę
+        płatności, w tej kolejności. Dla pustej listy klientów lub sprzętu
+        zwracane są trzy puste listy.
 
-    Zawsze generuje dokładnie n wypożyczeń albo zgłasza ValueError, gdy któreś
-    nie ma klienta lub wolnego sprzętu (wtedy trzeba zmienić dane wejściowe).
+    Raises:
+        ValueError: Gdy nie ma możliwej daty rozpoczęcia, klienta
+            zarejestrowanego przed wypożyczeniem albo wolnego sprzętu.
+
+    Notes:
+        Zwrot jest zapisany osobno dla każdej pozycji. Funkcja może
+        wygenerować wcześniejsze zwroty części pozycji oraz wypożyczenia
+        nadal otwarte w dniu `TODAY`.
+
+        Cały sprzęt jest uwzględniany w obiegu. Egzemplarz można ponownie
+        wypożyczyć dopiero po jego poprzednim zwrocie. Status zmienia się
+        na `rented`, jeśli egzemplarz pozostaje przypisany do niezwróconej
+        pozycji. Statusy `maintenance` i `retired` ustawia później
+        `assign_final_statuses`.
+
+        Jeśli `n` jest mniejsze lub równe zero, zwracane są puste listy.
     """
     rentals: list[dict] = []
     items: list[dict] = []
@@ -192,10 +254,23 @@ def generate_rentals(
 
 
 def generate_payments(rentals: list[dict], items: list[dict]) -> list[dict]:
-    """Płatności spójne z wypożyczeniami (tylko nieanulowane wypożyczenia):
-    rental_fee i deposit przy rental_date, deposit_refund i penalty przy zwrocie pozycji.
+    """Tworzy płatności dla nieanulowanych wypożyczeń i pozycji.
 
-    Pozycje zwrócone w tej samej chwili rozlicza jedną płatnością każdego typu.
+    Args:
+        rentals: Rekordy wypożyczeń zawierające identyfikator, datę,
+            termin zwrotu i status anulowania.
+        items: Rekordy pozycji zawierające identyfikator wypożyczenia,
+            stawki, kaucje, datę zwrotu, karę i status anulowania.
+
+    Returns:
+        Lista słowników płatności z identyfikatorem, wypożyczeniem,
+        datą, kwotą, metodą i typem płatności.
+
+    Notes:
+        Opłata za wypożyczenie i kaucja są naliczane w dniu wypożyczenia.
+        Zwrot kaucji i kara są rozliczane w chwili zwrotu pozycji. Pozycje
+        zwrócone w tej samej chwili są grupowane w jedną płatność danego
+        typu. Kwoty równe zero nie tworzą płatności.
     """
     payments: list[dict] = []
     items_by_rental: dict[int, list[dict]] = {}

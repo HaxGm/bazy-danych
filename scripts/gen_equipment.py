@@ -1,4 +1,19 @@
-"""Katalog modeli i generator egzemplarzy sprzętu."""
+"""Katalog modeli i generator egzemplarzy sprzętu.
+
+## Zakres
+
+Moduł udostępnia katalog modeli oraz funkcje tworzące dane sprzętu
+do wypożyczalni. Rekordy zawierają dane identyfikacyjne, opis, stawki,
+kaucję, status i datę zakupu.
+
+## Kolejność użycia
+
+Najpierw wywołaj `generate_equipment`, a po wygenerowaniu wypożyczeń
+`assign_final_statuses`. Druga funkcja aktualizuje statusy egzemplarzy
+bezpośrednio w przekazanej liście.
+"""
+
+__docformat__ = "google"
 
 from datetime import timedelta
 
@@ -7,7 +22,10 @@ from common import TODAY, fake, money, rng
 # Część egzemplarzy, która na koniec trafia do serwisu lub zostaje wycofana
 # (liczba egzemplarzy dzielona całkowicie: przy 150 sztukach 7 i 5).
 MAINTENANCE_DIVISOR = 20  # ok. 5%
+"""Dzielnik wyznaczający docelową liczbę egzemplarzy w serwisie."""
+
 RETIRED_DIVISOR = 30      # ok. 3%
+"""Dzielnik wyznaczający docelową liczbę wycofanych egzemplarzy."""
 
 
 # Modele są rzeczywiste, ale ceny w PLN i numery seryjne są danymi testowymi.
@@ -148,17 +166,40 @@ MODEL_CATALOG = [
         "deposit": 3000,
     },
 ]
+"""Dane modeli używanych do tworzenia egzemplarzy.
+
+Każdy wpis zawiera nazwę, kategorię, producenta, opis, stawkę dzienną
+i kaucję. Modele są wybierane cyklicznie w kolejności z listy.
+"""
 
 
 def generate_equipment(n: int) -> list[dict]:
-    """Zwraca n egzemplarzy; klucze jak w COLUMNS["equipment"], equipment_id = 1..n.
+    """Generuje początkowe rekordy sprzętu do wypożyczalni.
 
-    Modele wybieramy kolejno z katalogu, więc przy n=150 każdy ma 10 sztuk.
-    Wszystkie egzemplarze startują jako "available": przez całą historię są w obiegu.
-    Status "rented" ustawia potem generate_rentals, a "maintenance" i "retired"
-    assign_final_statuses (po wygenerowaniu wypożyczeń).
-    Losowanie korzysta ze wspólnych fake i rng oraz stałej daty TODAY.
-    Dla n=0 zwraca pustą listę, dla n<0 zgłasza ValueError.
+    Args:
+        n: Liczba egzemplarzy do wygenerowania. Wartość musi być nieujemna.
+
+    Returns:
+        Lista słowników z polami `equipment_id`, `name`, `category`,
+        `manufacturer`, `serial_number`, `description`, `daily_rate`,
+        `deposit`, `status` i `purchase_date`. Identyfikatory
+        `equipment_id` zaczynają się od 1. Dla n równego 0 zwracana jest
+        pusta lista.
+
+    Raises:
+        ValueError: Gdy n jest mniejsze od 0.
+
+    Notes:
+        Modele są wybierane cyklicznie z `MODEL_CATALOG`. Przy 150
+        egzemplarzach każdy model występuje 10 razy. Początkowy status
+        wszystkich egzemplarzy to `available`. Wypożyczenia zmieniają
+        później status na `rented`, a `assign_final_statuses` ustawia
+        status `maintenance` lub `retired`.
+
+        Numery seryjne zawierają unikalny identyfikator oraz losową część.
+        Daty zakupu mieszczą się od 1095 dni przed `TODAY` do dnia
+        poprzedzającego `TODAY`. Losowanie korzysta ze wspólnych obiektów
+        `fake` i `rng`.
     """
     if n < 0:
         raise ValueError("Liczba egzemplarzy nie może być ujemna.")
@@ -190,12 +231,23 @@ def generate_equipment(n: int) -> list[dict]:
 
 
 def assign_final_statuses(equipment: list[dict]) -> None:
-    """Na koniec historii wysyła część sprzętu do serwisu, a część wycofuje.
+    """Ustawia końcowe statusy serwisowe i wycofania.
 
-    Wywoływana po generate_rentals. Losuje tylko spośród egzemplarzy "available",
-    czyli niewypożyczonych w tej chwili, więc sprzęt w serwisie lub wycofany
-    nie ma otwartego wypożyczenia, a jego historia kończy się zwrotem.
-    Zmienia słowniki w miejscu (tak jak generate_rentals ustawia "rented").
+    Args:
+        equipment: Lista rekordów sprzętu. Jej słowniki są modyfikowane
+            bezpośrednio.
+
+    Returns:
+        None.
+
+    Notes:
+        Wywołuj tę funkcję po wygenerowaniu wypożyczeń. Losowanie obejmuje
+        wyłącznie egzemplarze ze statusem `available`, więc egzemplarz
+        w serwisie lub wycofany nie ma otwartego wypożyczenia.
+
+        Liczba egzemplarzy w serwisie to `len(equipment) // 20`,
+        a wycofanych `len(equipment) // 30`. Liczby są ograniczane do liczby
+        dostępnych egzemplarzy. Losowanie korzysta ze wspólnego `rng`.
     """
     n = len(equipment)
     available = [eq for eq in equipment if eq["status"] == "available"]
