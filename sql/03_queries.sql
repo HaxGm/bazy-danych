@@ -229,7 +229,7 @@ VALUES ('Testowy laptop', 'laptop', 'Test', 'TEST-NOT-NULL', 10.00);
 ROLLBACK;
 
 -- C7. DEFAULT i sekwencja (setval): nowy klient bez id i bez daty rejestracji
---     Oczekiwane: customer_id = 201, registration_date = dzisiejsza data
+--     Oczekiwane: customer_id = 202, registration_date = dzisiejsza data
 BEGIN;
 INSERT INTO customers (first_name, last_name, address, phone_number, email)
 VALUES ('Jan', 'Testowy', 'ul. Testowa 1, 00-001 Warszawa', '123456789',
